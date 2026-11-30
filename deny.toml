@@ -1,6 +1,15 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2026-0620: curve25519-dalek 4.1.3 can give wrong scalar multiplication results on
+    # its AVX-512 backend. It arrives through `async-nats` -> `nkeys` 0.4.5 -> `ed25519-dalek`
+    # 2.2.0, which requires curve25519-dalek ^4. The fix is only in 5.x, and no nkeys release
+    # accepts it. In 4.x the AVX-512 backend needs a nightly compiler, and rust-toolchain.toml
+    # pins stable 1.97.0, so this workspace does not build the affected code.
+    # Review by 2027-03-01, or drop this entry when nkeys moves to ed25519-dalek 3.
+    "RUSTSEC-2026-0620",
+]
 
 [licenses]
 version = 2
