@@ -1,6 +1,6 @@
 //! The bounded HTTP client behind the provider gateway (XR-021 CONTRACTS.md R2-08 d).
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use super::{ProviderError, ReqwestGithubApi};
 
@@ -10,8 +10,34 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default longest wait for one whole provider exchange.
 const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The TLS configuration of the provider client: the ring provider and the compiled-in Mozilla
+/// trust anchors from `webpki-roots`, so the trust decision does not depend on the host store.
+/// reqwest passes a preconfigured configuration through unchanged, so the `http/1.1` ALPN offer
+/// that reqwest sets on a configuration it builds itself is set here.
+fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 fn client(total: Duration) -> Result<reqwest::Client, ProviderError> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    // reqwest has no public constructor for its error type. A TLS configuration that cannot be
+    // built becomes an unrecognized preconfigured backend, and `build` then fails with a
+    // reqwest builder error, which keeps the failure a `ProviderError::Transport`.
+    let builder = match tls_config() {
+        Ok(tls) => builder.tls_backend_preconfigured(tls),
+        Err(_) => builder.tls_backend_preconfigured(()),
+    };
+    builder
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(total)

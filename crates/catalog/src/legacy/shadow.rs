@@ -128,14 +128,15 @@ async fn collect_shadow_counts(
 async fn snapshot_missing_count(
     database: &Database,
     source_id: &str,
-    mode: &str,
+    mode: &'static str,
 ) -> Result<u32, LegacyShadowError> {
-    shadow_count(database, &format!("select count(*) from github_catalog.legacy_import_accounts ia join github_catalog.github_accounts a on a.account_id = ia.account_id left join github_catalog.github_account_credentials credential on credential.account_id = ia.account_id where ia.source_id = $1 and a.status = 'connected' and (credential.account_id is null or not exists (select 1 from github_catalog.sync_runs sr where sr.account_id = ia.account_id and sr.mode = '{mode}' and sr.status = 'completed' and sr.finished_at >= credential.updated_at))"), source_id).await
+    // `mode` is one of the literal sync modes above, never a caller value.
+    shadow_count(database, sqlx::AssertSqlSafe(format!("select count(*) from github_catalog.legacy_import_accounts ia join github_catalog.github_accounts a on a.account_id = ia.account_id left join github_catalog.github_account_credentials credential on credential.account_id = ia.account_id where ia.source_id = $1 and a.status = 'connected' and (credential.account_id is null or not exists (select 1 from github_catalog.sync_runs sr where sr.account_id = ia.account_id and sr.mode = '{mode}' and sr.status = 'completed' and sr.finished_at >= credential.updated_at))")), source_id).await
 }
 
 async fn shadow_count(
     database: &Database,
-    statement: &str,
+    statement: impl sqlx::SqlSafeStr,
     source_id: &str,
 ) -> Result<u32, LegacyShadowError> {
     let count: i64 = sqlx::query_scalar(statement)
@@ -151,7 +152,7 @@ async fn persist_shadow_report(
     report: &mut LegacyShadowReport,
 ) -> Result<(), LegacyShadowError> {
     let body = report.canonical_json()?;
-    report.report_digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+    report.report_digest = crate::metadata::sha256_hex(&Sha256::digest(body.as_bytes()));
     sqlx::query("insert into github_catalog.legacy_shadow_reports (report_id, source_id, report_digest, report, cutover_reviewable) values ($1, $2, $3, $4, $5)")
         .bind(report.report_id).bind(&report.source_id).bind(&report.report_digest)
         .bind(serde_json::to_value(&*report).map_err(LegacyShadowError::Encoding)?)

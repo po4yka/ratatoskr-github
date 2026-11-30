@@ -589,7 +589,7 @@ fn analysis_request(
 
 fn digest_value(value: &impl serde::Serialize) -> Result<ContentDigest, WatchError> {
     let bytes = serde_json::to_vec(value).map_err(WatchError::Serialization)?;
-    let hex = format!("{:x}", Sha256::digest(bytes));
+    let hex = crate::metadata::sha256_hex(&Sha256::digest(bytes));
     Ok(ContentDigest {
         algorithm: DigestAlgorithm::Sha256,
         hex: DigestHex::parse(&hex).map_err(|_| WatchError::InvalidMetadata)?,

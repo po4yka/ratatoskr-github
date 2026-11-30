@@ -125,11 +125,11 @@ impl Harness {
     }
 
     pub async fn count(&self, table: &str) -> Result<i64, Box<dyn std::error::Error>> {
-        Ok(
-            sqlx::query_scalar(&format!("select count(*) from github_catalog.{table}"))
-                .fetch_one(self.database.database.pool())
-                .await?,
-        )
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) from github_catalog.{table}"
+        )))
+        .fetch_one(self.database.database.pool())
+        .await?)
     }
 }
 

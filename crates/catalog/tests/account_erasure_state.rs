@@ -104,10 +104,11 @@ async fn message_ids(
     database: &TestDatabase,
     table: &str,
 ) -> Result<BTreeSet<Uuid>, Box<dyn std::error::Error>> {
-    let rows: Vec<Uuid> =
-        sqlx::query_scalar(&format!("select message_id from github_catalog.{table}"))
-            .fetch_all(database.database.pool())
-            .await?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select message_id from github_catalog.{table}"
+    )))
+    .fetch_all(database.database.pool())
+    .await?;
     Ok(rows.into_iter().collect())
 }
 

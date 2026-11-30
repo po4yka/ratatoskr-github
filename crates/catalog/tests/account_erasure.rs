@@ -108,9 +108,9 @@ async fn github_owner_erasure_revokes_matching_grant_then_removes_all_owner_stat
         "owner account and its credential must be gone"
     );
     for (table, message_id) in seeded {
-        let remaining: i64 = sqlx::query_scalar(&format!(
+        let remaining: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select count(*) from github_catalog.{table} where message_id = $1"
-        ))
+        )))
         .bind(message_id)
         .fetch_one(database.database.pool())
         .await?;

@@ -107,9 +107,9 @@ pub async fn insert_event(
     payload: &serde_json::Value,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
     let message_id = Uuid::now_v7();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into github_catalog.{table} (message_id, subject, payload) values ($1, $2, $3)"
-    ))
+    )))
     .bind(message_id)
     .bind(subject)
     .bind(payload)
@@ -139,7 +139,10 @@ pub async fn attempt(
     Ok(())
 }
 
-pub async fn count(database: &TestDatabase, sql: &str) -> Result<i64, Box<dyn std::error::Error>> {
+pub async fn count(
+    database: &TestDatabase,
+    sql: &'static str,
+) -> Result<i64, Box<dyn std::error::Error>> {
     Ok(sqlx::query_scalar(sql)
         .fetch_one(database.database.pool())
         .await?)

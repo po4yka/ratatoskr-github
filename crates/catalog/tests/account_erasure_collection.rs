@@ -158,7 +158,7 @@ async fn name_readme_in_request(
 
 async fn present(
     database: &TestDatabase,
-    sql: &str,
+    sql: &'static str,
     repository_id: Uuid,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     Ok(sqlx::query_scalar(sql)

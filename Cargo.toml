@@ -17,16 +17,22 @@ ratatoskr-github-catalog = { version = "=0.1.0", path = "crates/catalog" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 aes-gcm = "0.11.1"
-async-nats = { version = "0.50.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
+async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 nkeys = "0.4.5"
 http-body-util = "0.1.5"
-reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+# `rustls-no-provider` keeps aws-lc-rs out of the build: `provider/transport.rs` hands reqwest a
+# rustls configuration with the ring provider and the webpki-roots trust anchors, which is what
+# reqwest 0.12's `rustls-tls` feature selected.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.12"
 serde = { version = "1.0.229", features = ["derive"] }
+# Held at the exact version that the pinned ratatoskr-contracts revision requires (`=1.0.151`).
 serde_json = "1.0.151"
 secrecy = "0.10.3"
 subtle = "2.6.1"
-sqlx = { version = "0.8.6", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
     "postgres",
@@ -34,9 +40,9 @@ sqlx = { version = "0.8.6", default-features = false, features = [
     "json",
     "time",
 ] }
-thiserror = "2.0.20"
+thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["parsing", "formatting"] }
-tokio = { version = "1.53.1", features = [
+tokio = { version = "1.54.1", features = [
     "fs",
     "io-util",
     "macros",
@@ -52,7 +58,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
     "json",
     "registry",
 ] }
-uuid = { version = "1.24.1", features = ["v7"] }
+uuid = { version = "1.29.3", features = ["v7"] }
 wiremock = "0.6.5"
 ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
@@ -60,7 +66,7 @@ ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contrac
 ratatoskr-github-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
-sha2 = "0.10.9"
+sha2 = "0.11.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

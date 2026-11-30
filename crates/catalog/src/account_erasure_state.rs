@@ -69,9 +69,12 @@ pub(crate) async fn erase_owner_state(
     Ok(())
 }
 
+/// Runs one erasure statement. Every statement is a literal or is composed by `format!` from the
+/// constant fragments of this module only, so a composed text is passed as
+/// [`sqlx::AssertSqlSafe`]; no caller value reaches the SQL text, `owner_ref` is always bound.
 async fn execute(
     transaction: &mut Transaction<'_>,
-    sql: &str,
+    sql: impl sqlx::SqlSafeStr,
     owner_ref: Option<&str>,
 ) -> Result<u64, PersistenceError> {
     let query = sqlx::query(sql);
@@ -119,9 +122,9 @@ async fn capture_candidates(
     for select in reached {
         execute(
             transaction,
-            &format!(
+            sqlx::AssertSqlSafe(format!(
                 "insert into erasure_candidates (repository_id) {select} on conflict do nothing"
-            ),
+            )),
             Some(owner_ref),
         )
         .await?;
@@ -146,11 +149,11 @@ async fn capture_candidates(
     ] {
         execute(
             transaction,
-            &format!(
+            sqlx::AssertSqlSafe(format!(
                 "insert into erasure_readme_digests (digest) \
                  select digest from ({select}) as named(digest) where digest is not null \
                  on conflict do nothing"
-            ),
+            )),
             Some(owner_ref),
         )
         .await?;
@@ -215,7 +218,7 @@ async fn delete_owner_rows(
         "delete from github_catalog.github_accounts where owner_ref = $1".to_owned(),
     ];
     for statement in statements {
-        execute(transaction, &statement, Some(owner_ref)).await?;
+        execute(transaction, sqlx::AssertSqlSafe(statement), Some(owner_ref)).await?;
     }
     Ok(())
 }
@@ -246,10 +249,10 @@ async fn collect_unreferenced_repositories(
     let unreferenced = conditions.join(" and ");
     execute(
         transaction,
-        &format!(
+        sqlx::AssertSqlSafe(format!(
             "create temporary table erasure_doomed on commit drop as \
              select candidate.repository_id from erasure_candidates candidate where {unreferenced}"
-        ),
+        )),
         None,
     )
     .await?;
@@ -266,10 +269,10 @@ async fn collect_unreferenced_repositories(
     for table in CATALOG_CHILDREN {
         execute(
             transaction,
-            &format!(
+            sqlx::AssertSqlSafe(format!(
                 "delete from github_catalog.{table} \
                  where repository_id in (select repository_id from erasure_doomed)"
-            ),
+            )),
             None,
         )
         .await?;
@@ -289,14 +292,14 @@ async fn collect_unreferenced_readme_bytes(
 ) -> Result<(), PersistenceError> {
     execute(
         transaction,
-        &format!(
+        sqlx::AssertSqlSafe(format!(
             "delete from github_catalog.repository_readme_blobs blob \
              where blob.content_digest in (select digest from erasure_readme_digests) \
                and not exists (select 1 from github_catalog.repository_metadata \
                                 where {README_IN_METADATA} = blob.content_digest) \
                and not exists (select 1 from github_catalog.repository_analysis_requests \
                                 where {README_IN_REQUEST} = blob.content_digest)"
-        ),
+        )),
         None,
     )
     .await?;

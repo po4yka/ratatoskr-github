@@ -85,7 +85,8 @@ impl TestDatabase {
             .await
             .map_err(PersistenceError::Connect)?;
         admin
-            .execute(format!(r#"create database "{name}""#).as_str())
+            // The name is generated above from a UUID, never from input.
+            .execute(sqlx::AssertSqlSafe(format!(r#"create database "{name}""#)))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;
@@ -119,7 +120,10 @@ impl TestDatabase {
             .await
             .map_err(PersistenceError::Connect)?;
         admin
-            .execute(format!(r#"drop database if exists "{}" with (force)"#, self.name).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"drop database if exists "{}" with (force)"#,
+                self.name
+            )))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;

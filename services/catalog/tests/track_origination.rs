@@ -2,6 +2,9 @@
 //! (XR-021 CONTRACTS.md R2-08 a and b).
 
 mod action_support;
+
+use std::fmt::Write as _;
+
 use action_support::{FIRST_USER, Harness, README_TEXT, SECOND_USER, TestResult, action_request};
 use sha2::{Digest as _, Sha256};
 
@@ -33,7 +36,13 @@ async fn track_queues_one_analysis_request_with_the_readme() -> TestResult {
     .fetch_one(pool)
     .await?;
     assert_eq!(state, "present");
-    let expected = format!("{:x}", Sha256::digest(README_TEXT.as_bytes()));
+    let expected =
+        Sha256::digest(README_TEXT.as_bytes())
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
     assert_eq!(
         digest, expected,
         "the request names the fetched README bytes"

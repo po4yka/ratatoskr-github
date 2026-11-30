@@ -285,7 +285,8 @@ fn normalized_payload(body: &ProviderRepositoryBody) -> Value {
     })
 }
 
-fn sha256_hex(digest: &[u8]) -> String {
+/// The lowercase hexadecimal form of a SHA-256 digest.
+pub(crate) fn sha256_hex(digest: &[u8]) -> String {
     let mut encoded = String::with_capacity(digest.len() * 2);
     for byte in digest {
         for nibble in [byte >> 4, byte & 0x0f] {
