@@ -19,15 +19,16 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 aes-gcm = "0.11.1"
 async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
-nkeys = "0.4.5"
+nkeys = "0.6.0"
 http-body-util = "0.1.5"
 # `rustls-no-provider` keeps aws-lc-rs out of the build: `provider/transport.rs` hands reqwest a
 # rustls configuration with the ring provider and the webpki-roots trust anchors, which is what
 # reqwest 0.12's `rustls-tls` feature selected.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Held at 0.23.47: 0.23.48 deprecates rustls::crypto::ring::default_provider with no ring replacement (post-quantum needs aws-lc-rs, kept out of the build), and clippy -D warnings rejects the call in provider/transport.rs.
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # Held at the exact version that the pinned ratatoskr-contracts revision requires (`=1.0.157`).
 serde_json = "1.0.157"
 secrecy = "0.10.3"
@@ -42,7 +43,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["parsing", "formatting"] }
-tokio = { version = "1.54.1", features = [
+tokio = { version = "1.54.2", features = [
     "fs",
     "io-util",
     "macros",
@@ -52,20 +53,20 @@ tokio = { version = "1.54.1", features = [
     "time",
 ] }
 tower = { version = "0.5.3", features = ["util"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = [
     "fmt",
     "json",
     "registry",
 ] }
 uuid = { version = "1.29.3", features = ["v7"] }
 wiremock = "0.6.5"
-ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-github-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-github-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 sha2 = "0.11.3"
 
 [workspace.lints.rust]
