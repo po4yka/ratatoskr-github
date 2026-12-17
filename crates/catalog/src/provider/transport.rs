@@ -10,7 +10,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default longest wait for one whole provider exchange.
 const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The TLS configuration of the provider client: the ring provider and the compiled-in Mozilla
+/// The TLS configuration of the provider client: the aws-lc-rs provider and the compiled-in Mozilla
 /// trust anchors from `webpki-roots`, so the trust decision does not depend on the host store.
 /// reqwest passes a preconfigured configuration through unchanged, so the `http/1.1` ALPN offer
 /// that reqwest sets on a configuration it builds itself is set here.
@@ -19,7 +19,7 @@ fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)

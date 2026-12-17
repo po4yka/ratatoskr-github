@@ -17,16 +17,16 @@ ratatoskr-github-catalog = { version = "=0.1.0", path = "crates/catalog" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 aes-gcm = "0.11.1"
-async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
+async-nats = { version = "0.53.0", default-features = false, features = ["aws-lc-rs", "jetstream", "nkeys"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 nkeys = "0.6.0"
 http-body-util = "0.1.5"
-# `rustls-no-provider` keeps aws-lc-rs out of the build: `provider/transport.rs` hands reqwest a
-# rustls configuration with the ring provider and the webpki-roots trust anchors, which is what
-# reqwest 0.12's `rustls-tls` feature selected.
+# `rustls-no-provider`: `provider/transport.rs` hands reqwest a rustls configuration with the
+# aws-lc-rs provider and the webpki-roots trust anchors, so the trust decision does not depend on
+# the host store.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
-# Held at 0.23.47: 0.23.48 deprecates rustls::crypto::ring::default_provider with no ring replacement (post-quantum needs aws-lc-rs, kept out of the build), and clippy -D warnings rejects the call in provider/transport.rs.
-rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+# The aws-lc-rs provider: rustls deprecated its ring provider in 0.23.48.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
 serde = { version = "1.0.230", features = ["derive"] }
 # Held at the exact version that the pinned ratatoskr-contracts revision requires (`=1.0.157`).
@@ -35,7 +35,7 @@ secrecy = "0.10.3"
 subtle = "2.6.1"
 sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls-ring",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
     "json",
