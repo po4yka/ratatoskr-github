@@ -6,9 +6,9 @@ references:
 context: |
   `ratatoskr-github` — The GitHub Catalog bounded context. It records which repositories a user has starred or chosen to track, preserves GitHub metadata and list membership, coordinates repository analysis, and publishes the desired backup state consumed by Git Vault.
 
-  Stack: Rust/Tokio, Reqwest/Rustls, SQLx/PostgreSQL, GraphQL where required, NATS JetStream, typed encrypted credentials, WireMock and provider fixtures, tracing, testcontainers.
+  Stack: Rust/Tokio, axum, Reqwest/Rustls, SQLx/PostgreSQL, GraphQL where required, NATS JetStream, typed encrypted credentials, WireMock and provider fixtures, tracing.
 
-  The service foundation exists: a two-package Rust workspace, strict finite configuration, structured telemetry, operator routes, one editable github_catalog schema, disposable-database tests, and CI. Provider accounts, synchronization, mutations, public APIs, and event handling remain planned.
+  A two-package Rust workspace (`crates/catalog`, `services/catalog`) implements the catalog: accounts, synchronization, mutations, the Edge-authenticated domain API, watches, desired policy publication and the fleet bus. README.md under Project status lists what is implemented and what is not.
 
   The gate command list is the fenced block in DEVELOPMENT.md. That list and .github/workflows/ci.yml are one list, and a step in ci.yml fails when they differ, so change both or neither.
 

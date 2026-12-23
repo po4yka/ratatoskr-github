@@ -2,13 +2,15 @@
 
 ## Owned schema: `github_catalog.*`
 
-- `accounts`, encrypted `credentials`, scopes, expiry/status, rate-limit state.
+- `github_accounts` with granted scopes and status, and encrypted `github_account_credentials`. Rate-limit state is held in memory.
 - `repositories`, `repository_aliases` (with live/superseded status and redirect targets), owner/visibility/metadata revisions.
 - `repository_metadata`, one current projection plus conditional-request validator, and `repository_metadata_revisions`, raw observed bodies pruned to a bounded recent window.
-- `star_observations`, `current_star_state`, `star_snapshots`, pages/checkpoints.
-- `star_lists`, `star_list_memberships`, list snapshots.
-- `repository_modes`, `watch_rules`, `backup_policies`, analysis references.
-- mutation audits, sync runs, outbox/inbox.
+- `repository_readme_blobs`, the exact README bytes under their SHA-256 digest.
+- `sync_runs`, `sync_checkpoints`, and the staging tables `snapshot_items` and `list_snapshot_items`.
+- `star_observations`, `current_star_state`, `star_watermarks`, `reconciliation_repairs`.
+- `star_lists`, `star_list_memberships`, `star_list_membership_observations`.
+- `repositories.mode`, `repository_watches`, `backup_policies` with its publication and feedback tables, `repository_analysis_requests` and `repository_analysis_links`.
+- `mutation_audit`, `account_erasure_operations`, the `legacy_*` import and shadow tables, `outbox_events` and `inbox_events`.
 - `repository_action_attempts`, the owner-bound request fingerprint and exact safe terminal result used for action replay.
 
 ## Implemented tables

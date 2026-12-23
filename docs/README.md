@@ -7,6 +7,8 @@
 - `DATA_MODEL.md` — `github_catalog` schema.
 - `THREAT_MODEL.md` — credential, private repository, mutation, and sync risks.
 - `TESTING.md` — sync, mutation, rate-limit, and current-schema tests.
+- `ENGINEERING_RULES.md` — the detailed rules per subsystem that `AGENTS.md` points to.
+- `cutover/legacy-github-catalog.md` — the owner-gated runbook of the legacy import and cutover.
 - `IMPLEMENTATION_PLAN.md` — vertical implementation plan.
 - `adr/README.md` — decision process.
 

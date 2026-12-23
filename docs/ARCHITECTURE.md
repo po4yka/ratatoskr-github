@@ -3,8 +3,12 @@
 > Status: implemented foundation plus repository interaction slice. The current
 > schema, operator/domain listeners, provider account credential path, repository
 > identity/metadata, snapshots, lists, modes, mutations, watches, desired policy,
-> and Edge-authenticated preview/confirmed-action API have executable tests.
-> OAuth and live fleet-bus wiring remain target architecture.
+> Edge-authenticated preview/confirmed-action API and the fleet bus (outbox relay
+> and three result consumers) have executable tests. The OAuth authorization flow
+> and live consumption of the sync command remain target architecture. The crate
+> layout in section 3, the table names in section 4 and the message names in
+> section 16 are target names: `Cargo.toml` and `schema.sql` hold the current ones,
+> and `INTERFACES.md` lists the subjects in use.
 
 ## 1. Purpose
 
@@ -387,10 +391,10 @@ offsite_required
 reason
 ```
 
-A policy revision produces a command such as:
+A policy revision produces the command:
 
 ```text
-cmd.vault.target.desired.v1
+cmd.vault.backup_policy.apply_requested.v1
 ```
 
 Vault reconciles actual state and reports status through its own events. Catalog may expose a reference/projection but does not write Vault tables.
@@ -436,9 +440,9 @@ For a metadata-delta analysis watch, the evaluation queues one analysis request 
 Catalog requests analysis from Knowledge using repository metadata and README references.
 
 ```text
-github.repository.analysis_requested.v1
+evt.knowledge.repository_analysis.requested.v1
 -> knowledge
--> knowledge.repository_analysis.completed.v1
+-> evt.knowledge.repository_analysis.completed.v1
 ```
 
 Catalog stores the active analysis reference, status, and source hash. It does not store Knowledge-private prompt or model-run state.

@@ -1,7 +1,7 @@
 # Developing Ratatoskr GitHub
 
 > Status: Active  
-> Last reviewed: 2026-08-23
+> Last reviewed: 2026-12-23
 
 The service foundation and repository domain API are implemented. The real process binds loopback operator and Edge-authenticated domain listeners, stores replacement PATs encrypted, serves read-only repository previews, and executes confirmed `metadata`/`track`/`star` actions with durable exact replay and truthful component outcomes. Snapshot, list, mode, mutation, watch, analysis-request, and desired-policy behavior remains as documented in the repository specs. A `track` action registers a metadata-delta watch and queues the first analysis request; a periodic observer re-evaluates watched repositories. The fleet bus relay, the observer and the result consumers run when a broker is configured; live consumption of the sync command is not implemented.
 

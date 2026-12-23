@@ -69,29 +69,46 @@ identities and constraints already decided by the bounded context:
 
 ```text
 github_accounts
+github_account_credentials
 repositories
-repository_aliases (live/superseded status, redirect history)
+repository_aliases (live/superseded/released status, redirect history)
 repository_metadata
 repository_metadata_revisions
-github_account_credentials
-star_observations
-current_star_state
-star_lists
-star_list_memberships
-repository_watches
-backup_policies
-backup_policy_publication_cursor
-mutation_audit
-repository_action_attempts
+repository_readme_blobs
 sync_runs
 sync_checkpoints
+snapshot_items
+list_snapshot_items
+star_observations
+current_star_state
+star_watermarks
+reconciliation_repairs
+star_lists
+star_list_memberships
+star_list_membership_observations
+repository_watches
+repository_analysis_requests
+repository_analysis_dispatch_cursor
+repository_analysis_links
+backup_policies
+backup_policy_publication_cursor
+backup_policy_publications
+backup_policy_feedback
+mutation_audit
+repository_action_attempts
+account_erasure_operations
+legacy_import_runs
+legacy_import_accounts
+legacy_import_repository_records
+legacy_list_claims
+legacy_shadow_reports
 outbox_events
 inbox_events
 ```
 
 Repository identity, aliases, metadata projection with conditional requests,
 per-token rate-limit accounting, bounded revision history, encrypted replacement
-credentials, action replay, and mutation auditing are implemented. OAuth and
+credentials, action replay, and mutation auditing are implemented. The OAuth authorization flow and
 rate-limit persistence remain planned.
 
 Typical repository metadata includes:
@@ -111,7 +128,7 @@ Typical repository metadata includes:
 - metadata content hash;
 - first and last observation timestamps.
 
-Large README bodies and raw provider responses are stored in the content-addressed BlobStore, not duplicated in operational tables.
+README bytes are stored once under their SHA-256 digest in `repository_readme_blobs`, and a bounded window of raw repository bodies is kept in `repository_metadata_revisions`. Events carry a reference to the bytes, never the bytes.
 
 ## Star synchronization
 
@@ -218,9 +235,9 @@ A later failure does not roll back an earlier successful external action. Respon
 
 GitHub Catalog stores desired state; Git Vault owns actual storage state.
 
-Catalog uses `ratatoskr-backup-contracts` at immutable commit `a9289e27bcf53f496b5917889580965d97ff2358`. A durable trailing debounce coalesces mode/star-governance changes, then atomically writes an immutable policy version and a complete `cmd.vault.backup_policy.apply_requested.v1` command envelope to the outbox. Vault feedback arrives as `evt.vault.backup_policy.acknowledged.v1`; accepted means only that Vault accepted the requested policy version, not that a mirror, retention action, or restore succeeded.
+Catalog uses `ratatoskr-backup-contracts` at the immutable revision that `Cargo.toml` pins. A durable trailing debounce coalesces mode/star-governance changes, then atomically writes an immutable policy version and a complete `cmd.vault.backup_policy.apply_requested.v1` command envelope to the outbox. Vault feedback arrives as `evt.vault.backup_policy.acknowledged.v1`; accepted means only that Vault accepted the requested policy version, not that a mirror, retention action, or restore succeeded.
 
-Planned policy levels:
+Policy levels:
 
 ```text
 none
