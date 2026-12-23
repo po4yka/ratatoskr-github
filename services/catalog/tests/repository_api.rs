@@ -796,7 +796,7 @@ async fn domain_status(
         .uri(route)
         .header("content-type", "application/json")
         .body(axum::body::Body::from(
-            body.map(|value| value.to_string()).unwrap_or_default(),
+            body.map_or_default(|value| value.to_string()),
         ))?;
     let response = router.oneshot(request).await?;
     let status = response.status().as_u16();

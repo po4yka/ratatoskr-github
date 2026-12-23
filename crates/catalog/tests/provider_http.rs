@@ -69,7 +69,10 @@ async fn authenticated_gateway_supplies_its_redacting_pat_to_sync_requests()
 
     let reply = gateway.list_starred(None, 1).await?;
 
-    assert!(reply.page.items.is_empty());
+    assert_eq!(
+        reply.page.items,
+        [] as [ratatoskr_github_catalog::provider::StarredItem; 0]
+    );
     server.verify().await;
     Ok(())
 }

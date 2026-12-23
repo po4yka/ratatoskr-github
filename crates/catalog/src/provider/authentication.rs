@@ -102,15 +102,14 @@ impl ReqwestGithubApi {
                     .headers()
                     .get("x-oauth-scopes")
                     .and_then(|value| value.to_str().ok())
-                    .map(|value| {
+                    .map_or_default(|value| {
                         value
                             .split(',')
                             .map(str::trim)
                             .filter(|scope| !scope.is_empty())
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 let body: AuthenticatedUserWire =
                     response.json().await.map_err(ProviderError::Transport)?;
                 if body.id <= 0 || body.login.is_empty() {

@@ -56,9 +56,8 @@ impl CredentialKey {
         }
 
         let mut bytes = [0_u8; 32];
-        for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-            let [high, low] =
-                <&[u8; 2]>::try_from(pair).map_err(|_| CredentialError::InvalidKey)?;
+        for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            let [high, low] = pair;
             let high = hex_nibble(*high).ok_or(CredentialError::InvalidKey)?;
             let low = hex_nibble(*low).ok_or(CredentialError::InvalidKey)?;
             *bytes.get_mut(index).ok_or(CredentialError::InvalidKey)? = (high << 4) | low;

@@ -130,7 +130,7 @@ fn parse_import_legacy(arguments: &[String]) -> Result<OperatorCommand, Operator
     }
     let mut source_id = None;
     let mut owner_map_path = None;
-    for pair in arguments.chunks_exact(2) {
+    for pair in arguments.as_chunks::<2>().0 {
         match pair {
             [flag, value] if flag == "--source-id" => source_id = Some(value.clone()),
             [flag, value] if flag == "--owner-map" => owner_map_path = Some(value.clone()),

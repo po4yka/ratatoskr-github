@@ -39,7 +39,7 @@ arguments or logs.
 
 ## Toolchain and gate
 
-`rust-toolchain.toml` pins Rust 1.97. Every command uses the committed lock file.
+`rust-toolchain.toml` pins Rust 1.100.1. Every command uses the committed lock file.
 
 ### Rust - the CI gate
 

@@ -672,14 +672,13 @@ async fn imported_account_id(
     let provider_login = integration.and_then(|value| value.login.as_deref());
     let scopes = integration
         .and_then(|value| value.granted_scopes.as_deref())
-        .map(|value| {
+        .map_or_default(|value| {
             value
                 .split(',')
                 .map(str::trim)
                 .filter(|scope| !scope.is_empty())
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let existing_provider_account: Option<Uuid> = if let Some(provider_user_id) = provider_user_id {
         sqlx::query_scalar(
             "select account_id from github_catalog.github_accounts

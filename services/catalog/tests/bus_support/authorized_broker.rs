@@ -143,8 +143,7 @@ impl AuthorizedBroker {
         let github_seed = write_seed(directory.path(), "github.nkey", &github)?;
         let max_payload = options
             .max_payload
-            .map(|bytes| format!("max_payload: {bytes}\n"))
-            .unwrap_or_default();
+            .map_or_default(|bytes| format!("max_payload: {bytes}\n"));
         let configuration = format!(
             "port: {port}\nhost: 127.0.0.1\n{max_payload}jetstream {{ store_dir: \"{store}\" }}\n\
              authorization {{ users: [\n\

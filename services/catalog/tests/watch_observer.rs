@@ -167,7 +167,7 @@ async fn a_changed_repository_is_requested_and_an_unchanged_one_is_not() -> Test
         request_owners(&database, "alpha").await?,
         vec![OWNER.to_owned()]
     );
-    assert!(request_owners(&database, "beta").await?.is_empty());
+    assert_eq!(request_owners(&database, "beta").await?, [] as [String; 0]);
 
     database.cleanup().await?;
     Ok(())
@@ -292,7 +292,7 @@ async fn a_not_modified_pass_queues_the_request_a_crashed_evaluation_left_behind
         },
     )
     .await?;
-    assert!(request_owners(&database, "alpha").await?.is_empty());
+    assert_eq!(request_owners(&database, "alpha").await?, [] as [String; 0]);
     Mock::given(method("GET"))
         .and(path("/repos/acme/alpha"))
         .and(header("if-none-match", "\"v2\""))

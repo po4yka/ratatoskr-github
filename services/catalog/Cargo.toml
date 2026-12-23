@@ -22,7 +22,7 @@ futures-util.workspace = true
 ratatoskr-backup-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-error-contracts.workspace = true
-ratatoskr-github-catalog = { path = "../../crates/catalog" }
+ratatoskr-github-catalog.workspace = true
 ratatoskr-github-contracts.workspace = true
 ratatoskr-identifiers.workspace = true
 secrecy.workspace = true
@@ -40,7 +40,7 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 nkeys.workspace = true
-ratatoskr-github-catalog = { path = "../../crates/catalog", features = ["test-support"] }
+ratatoskr-github-catalog = { workspace = true, features = ["test-support"] }
 tower.workspace = true
 wiremock.workspace = true
 

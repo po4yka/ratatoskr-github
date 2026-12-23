@@ -16,9 +16,7 @@ use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 /// Builds one platform scheduler command envelope for `github.sync.requested.v1`.
 fn envelope(command_id: Uuid, account: &str, mode: Option<&str>) -> String {
-    let mode_part = mode
-        .map(|text| format!(r#", "mode": "{text}""#))
-        .unwrap_or_default();
+    let mode_part = mode.map_or_default(|text| format!(r#", "mode": "{text}""#));
     format!(
         r#"{{
             "command_id": "{command_id}",

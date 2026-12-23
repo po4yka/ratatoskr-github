@@ -9,11 +9,7 @@ use crate::{Database, PersistenceError};
 
 /// How patiently a test pool waits for a connection. Generous on purpose:
 /// heavily loaded hosts can stall even a local handshake past the default.
-#[expect(
-    clippy::duration_suboptimal_units,
-    reason = "duration minutes constructors are not stable at this MSRV"
-)]
-const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(180);
+const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// How account erasure classifies every table with a foreign key into `repositories`.
 #[derive(Debug, Clone, Copy)]

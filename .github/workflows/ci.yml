@@ -24,7 +24,7 @@ jobs:
       GITHUB_TEST_NATS_URL: nats://127.0.0.1:4225
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
         env:
           POSTGRES_USER: github
           POSTGRES_PASSWORD: github
@@ -46,8 +46,8 @@ jobs:
       # deploy/nats/identity.conf, so the binary is installed from a pinned, checksummed release.
       - name: Install nats-server
         env:
-          NATS_VERSION: v2.15.0
-          NATS_SHA256: 5d2c51caca950333aba84911df7d377f826f3a59ec36061c6539105084f65c92
+          NATS_VERSION: v2.15.4
+          NATS_SHA256: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
         run: |
           set -euo pipefail
           archive="nats-server-${NATS_VERSION}-linux-amd64.tar.gz"
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny
       - run: cargo deny --locked check

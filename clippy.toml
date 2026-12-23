@@ -4,7 +4,7 @@
 # regression fails the lint instead of silently raising the number. An
 # exception must be a site-level `#[expect(...)]` with a reason, never a
 # raised threshold here.
-msrv = "1.97"
+msrv = "1.100"
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true

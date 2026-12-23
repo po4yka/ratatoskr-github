@@ -699,8 +699,7 @@ impl GithubApi for ReqwestGithubApi {
                     .is_some_and(|items| items.page_info.has_next_page),
                 items: node
                     .items
-                    .map(|items| items.edges)
-                    .unwrap_or_default()
+                    .map_or_default(|items| items.edges)
                     .into_iter()
                     .filter_map(|item| item.node)
                     .filter_map(|repo| {
