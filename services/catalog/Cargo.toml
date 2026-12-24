@@ -41,6 +41,7 @@ uuid.workspace = true
 http-body-util.workspace = true
 nkeys.workspace = true
 ratatoskr-github-catalog = { workspace = true, features = ["test-support"] }
+ratatoskr-operation-contracts.workspace = true
 tower.workspace = true
 wiremock.workspace = true
 

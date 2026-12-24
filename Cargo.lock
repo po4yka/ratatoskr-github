@@ -1759,6 +1759,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "ratatoskr-backup-contracts",
+ "ratatoskr-error-contracts",
  "ratatoskr-event-envelope",
  "ratatoskr-github-catalog",
  "ratatoskr-github-contracts",
@@ -1796,6 +1797,7 @@ dependencies = [
  "ratatoskr-github-catalog",
  "ratatoskr-github-contracts",
  "ratatoskr-identifiers",
+ "ratatoskr-operation-contracts",
  "secrecy",
  "serde",
  "serde_json",

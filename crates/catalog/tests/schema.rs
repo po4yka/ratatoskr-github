@@ -89,6 +89,7 @@ async fn owned_schema_applies_twice_without_cross_schema_objects()
             "list_snapshot_items",
             "mutation_audit",
             "outbox_events",
+            "pending_sync_commands",
             "reconciliation_repairs",
             "repositories",
             "repository_action_attempts",

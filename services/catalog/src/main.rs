@@ -15,6 +15,7 @@ use ratatoskr_github_catalog::{
 };
 use ratatoskr_github_catalog_service::bus::{Bus, BusError, BusSettings};
 use ratatoskr_github_catalog_service::observer::WatchObserver;
+use ratatoskr_github_catalog_service::sync_worker::SyncWorker;
 use ratatoskr_github_catalog_service::{
     Lifecycle, OperatorCommand, OperatorCommandError, RepositoryApiState, admin_router,
     domain_router, parse_operator_command,
@@ -108,17 +109,15 @@ async fn serve(config: Config) -> Result<(), ProcessError> {
         .map_err(ProcessError::Bind)?;
     let provider = provider_gateway(&config)?;
     let observer = WatchObserver::new(&config.watch, provider.clone());
-    let mut repository_api = RepositoryApiState::new(
-        database.clone(),
-        provider,
-        config.credentials.encryption_key().ok(),
-    );
+    let key = config.credentials.encryption_key().ok();
+    let sync_worker = SyncWorker::new(provider.clone(), key.clone());
+    let mut repository_api = RepositoryApiState::new(database.clone(), provider, key);
     if let Some(secret) = config.internal.reader_service_secret() {
         repository_api = repository_api.with_reader_service_secret(secret.clone());
     }
     let bus = connect_bus(&config)
         .await?
-        .map(|bus| bus.with_observer(observer));
+        .map(|bus| bus.with_observer(observer).with_sync_worker(sync_worker));
     lifecycle.mark_ready();
     serve_listeners(
         admin_listener,

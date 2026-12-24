@@ -4,19 +4,28 @@
 //! is the envelope's `event_id` or `command_id` so the relay can use it as the `Nats-Msg-Id`.
 
 use ratatoskr_backup_contracts::{DesiredBackupPolicy, VaultBackupPolicyApplyRequested};
+use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope, WarningEnvelope};
 use ratatoskr_event_envelope::{
     CommandEnvelope, CommandPayload as _, EnvelopeSchemaVersion, EventEnvelope, EventPayload as _,
     ProducerName,
 };
 use ratatoskr_github_contracts::RepositoryAnalysisRequested;
-use ratatoskr_identifiers::{CommandId, EntityRef, EventId, Extensions, WireTimestamp};
+use ratatoskr_identifiers::{
+    CommandId, EntityRef, EventId, Extensions, OperationId, SafeMessage, TenantRef, WireTimestamp,
+};
+use ratatoskr_operation_contracts::{OperationReported, OperationStage, OperationStatus};
 use uuid::Uuid;
+
+use crate::commands::SyncCommandError;
+use crate::database::PersistenceError;
 
 /// Class-prefixed outbox subject of the repository analysis request fact.
 pub(crate) const ANALYSIS_REQUESTED_SUBJECT: &str =
     "evt.knowledge.repository_analysis.requested.v1";
 /// Class-prefixed outbox subject of the Vault policy command.
 pub(crate) const BACKUP_POLICY_APPLY_SUBJECT: &str = "cmd.vault.backup_policy.apply_requested.v1";
+/// Class-prefixed outbox subject of the operation report for Platform.
+const OPERATION_REPORTED_SUBJECT: &str = "evt.platform.operation.reported.v1";
 
 const PRODUCER: &str = "ratatoskr-github";
 
@@ -82,6 +91,180 @@ pub(crate) fn backup_policy_apply_envelope(
             policy,
             extensions: Extensions::default(),
         })
+        .map_err(|_| EnvelopeBuildError::Identity)?;
+    serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
+}
+
+/// The phase of a running synchronization.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SyncStage {
+    Stars,
+    StarLists,
+    WaitingForRateLimit,
+}
+
+impl SyncStage {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stars => "stars",
+            Self::StarLists => "star_lists",
+            Self::WaitingForRateLimit => "waiting_for_rate_limit",
+        }
+    }
+}
+
+/// What the operation of a sync command is told.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Report {
+    Progress(OperationStatus, Option<SyncStage>),
+    Succeeded,
+    StarsFailed,
+    StarListsFailed,
+    ProviderFailed,
+    CredentialUnavailable,
+    InternalError,
+    AccountNotConnected,
+    CommandInvalid,
+}
+
+impl Report {
+    pub(crate) const fn status(self) -> OperationStatus {
+        match self {
+            Self::Progress(status, _) => status,
+            Self::Succeeded => OperationStatus::Succeeded,
+            Self::StarsFailed | Self::StarListsFailed => OperationStatus::PartiallySucceeded,
+            Self::ProviderFailed
+            | Self::CredentialUnavailable
+            | Self::InternalError
+            | Self::AccountNotConnected
+            | Self::CommandInvalid => OperationStatus::Failed,
+        }
+    }
+
+    /// The stable code, the message for the owner, and whether the same command can succeed later.
+    const fn problem(self) -> Option<(&'static str, &'static str, bool)> {
+        match self {
+            Self::Progress(..) | Self::Succeeded => None,
+            Self::StarsFailed => Some((
+                "github.sync.stars_failed",
+                "GitHub did not return the complete list of stars. The star lists were updated.",
+                true,
+            )),
+            Self::StarListsFailed => Some((
+                "github.sync.star_lists_failed",
+                "GitHub did not return the complete star lists. The stars were updated.",
+                true,
+            )),
+            Self::ProviderFailed => Some((
+                "github.sync.provider_failed",
+                "GitHub returned neither the stars nor the star lists. Check the token if this repeats.",
+                true,
+            )),
+            Self::CredentialUnavailable => Some((
+                "github.sync.credential_unavailable",
+                "The GitHub account has no usable token. Connect it again.",
+                false,
+            )),
+            Self::InternalError => Some((
+                "github.sync.internal_error",
+                "The synchronization failed inside Ratatoskr.",
+                true,
+            )),
+            Self::AccountNotConnected => Some((
+                "github.sync.account_not_connected",
+                "No connected GitHub account belongs to this user.",
+                false,
+            )),
+            Self::CommandInvalid => Some((
+                "github.sync.command_invalid",
+                "The synchronization request has a payload that is not supported.",
+                false,
+            )),
+        }
+    }
+
+    fn payload(self, operation_id: Uuid) -> Result<OperationReported, EnvelopeBuildError> {
+        let mut payload = OperationReported {
+            operation_id: OperationId(operation_id),
+            status: self.status(),
+            stage: None,
+            progress_percent: None,
+            results: Vec::new(),
+            error: None,
+            warnings: Vec::new(),
+            extensions: Extensions::new(),
+        };
+        if let Self::Progress(_, Some(stage)) = self {
+            payload.stage = Some(
+                OperationStage::parse(stage.as_str()).map_err(|_| EnvelopeBuildError::Identity)?,
+            );
+        }
+        if let Some((code, message, retryable)) = self.problem() {
+            let code = ErrorCode::parse(code).map_err(|_| EnvelopeBuildError::Identity)?;
+            let message = SafeMessage::parse(message).map_err(|_| EnvelopeBuildError::Identity)?;
+            if payload.status == OperationStatus::Failed {
+                payload.error = Some(ErrorEnvelope::new(code, message, retryable));
+            } else {
+                payload.warnings.push(WarningEnvelope {
+                    code,
+                    message,
+                    field_path: None,
+                    extensions: Extensions::new(),
+                });
+            }
+        }
+        payload
+            .validate()
+            .map_err(|_| EnvelopeBuildError::Identity)?;
+        Ok(payload)
+    }
+}
+
+/// Stores one report about the operation of `owner_ref` in the outbox.
+pub(crate) async fn enqueue_operation_report(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner_ref: &str,
+    operation_id: Uuid,
+    report: Report,
+) -> Result<(), SyncCommandError> {
+    let event_id = Uuid::now_v7();
+    let envelope = operation_reported_envelope(event_id, owner_ref, operation_id, report)?;
+    sqlx::query(
+        "insert into github_catalog.outbox_events (message_id, subject, payload)
+         values ($1, $2, $3)",
+    )
+    .bind(event_id)
+    .bind(OPERATION_REPORTED_SUBJECT)
+    .bind(envelope)
+    .execute(&mut **transaction)
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
+}
+
+fn operation_reported_envelope(
+    event_id: Uuid,
+    owner_ref: &str,
+    operation_id: Uuid,
+    report: Report,
+) -> Result<serde_json::Value, EnvelopeBuildError> {
+    let operation = EntityRef::parse(&format!("operation:{operation_id}"))
+        .map_err(|_| EnvelopeBuildError::Identity)?;
+    let mut envelope = EventEnvelope {
+        event_id: EventId(event_id),
+        event_type: OperationReported::event_type(),
+        occurred_at: WireTimestamp::now(),
+        producer: ProducerName::parse(PRODUCER).map_err(|_| EnvelopeBuildError::Identity)?,
+        aggregate_id: operation.clone(),
+        correlation_id: operation,
+        causation_id: None,
+        tenant_id: Some(TenantRef::parse(owner_ref).map_err(|_| EnvelopeBuildError::Identity)?),
+        schema_version: EnvelopeSchemaVersion::CURRENT,
+        payload: serde_json::Map::new(),
+        extensions: Extensions::default(),
+    };
+    envelope
+        .set_payload(&report.payload(operation_id)?)
         .map_err(|_| EnvelopeBuildError::Identity)?;
     serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
 }

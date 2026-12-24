@@ -19,6 +19,7 @@ mod readme_blobs;
 mod relay;
 mod repository_action_attempts;
 mod repository_api;
+pub mod sync_worker;
 
 pub use repository_api::{RepositoryApiState, domain_router};
 
