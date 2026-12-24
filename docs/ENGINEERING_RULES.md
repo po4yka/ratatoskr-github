@@ -35,8 +35,8 @@ you change. The numbered invariants in `AGENTS.md` apply everywhere and are not 
 
 ## Accounts and credentials
 
-- Support only an authentication mode that has a design. Personal access tokens and
-  stored OAuth tokens have one today.
+- Support only an authentication mode that has a design. The personal access token is the only one
+  today.
 - Record the granted scopes, the expiry or refresh metadata, the provider account ID and the
   connection status.
 - Request the minimum read scopes by default. Request a write scope only for an explicit star or
@@ -45,7 +45,7 @@ you change. The numbered invariants in `AGENTS.md` apply everywhere and are not 
 - Audit every credential change.
 - Store a provider error only in restricted diagnostics, after redaction. A user sees a stable
   internal code.
-- Do not log an auth header, an OAuth device code or private repository content.
+- Do not log an auth header or private repository content.
 
 ## Provider requests
 

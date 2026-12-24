@@ -8,7 +8,6 @@
 )]
 
 use ratatoskr_github_catalog::erase_account;
-use ratatoskr_github_catalog::provider::ReqwestGithubApi;
 use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_contracts::{
     ReadmeAbsenceReason, ReadmeRevision, RepositoryAnalysisAttributes, RepositoryAnalysisContract,
@@ -152,19 +151,11 @@ pub async fn erase(
     database: &TestDatabase,
     owner: &Owner,
 ) -> Result<AccountErasureOutcome, Box<dyn std::error::Error>> {
-    let github = ReqwestGithubApi::for_base_url("http://127.0.0.1:9")?;
     let request = AccountErasureRequested {
         operation_id: OperationId::new_v7(),
         extensions: Extensions::default(),
     };
-    Ok(erase_account(
-        &database.database,
-        &github,
-        None,
-        None,
-        owner.tenant,
-        &request,
-    )
-    .await?
-    .outcome)
+    Ok(erase_account(&database.database, owner.tenant, &request)
+        .await?
+        .outcome)
 }

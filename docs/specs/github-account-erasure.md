@@ -1,6 +1,6 @@
 # Account erasure
 
-How the catalog removes everything it holds for one owner. The caller gets an outcome that says whether the external GitHub grant is also gone.
+How the catalog removes everything it holds for one owner. The caller gets an outcome that says whether a GitHub token of the owner can still be valid.
 
 `erase_account` is a library function. No route and no bus consumer calls it yet.
 
@@ -21,16 +21,16 @@ How the catalog removes everything it holds for one owner. The caller gets an ou
 ## Operation record
 
 - `account_erasure_operations` stores the `operation_id`, the SHA-256 of the owner reference and the outcome. It never stores the owner itself. The row commits together with the deletion.
-- The same `operation_id` again returns the stored outcome and makes no provider call. The same id for another owner is refused.
+- The same `operation_id` again returns the stored outcome. The same id for another owner is refused.
 - Of two concurrent deliveries one does the work. The other rolls back and returns the stored outcome.
 
 ## Outcome
 
 | Outcome | Meaning |
 |---|---|
-| `verified` | The local data is gone, and every external grant is proven gone. An owner without credentials gets this outcome |
-| `incomplete_external_grant_revocation` | The local data is gone, but at least one GitHub grant could not be proven gone |
+| `verified` | The local data is gone, and the owner had no stored token |
+| `incomplete_external_grant_revocation` | The local data and the stored token are gone, but the token stays valid at GitHub until the owner deletes it there |
 
-A failed revocation never stops the local deletion. [github-oauth-grant-revocation](github-oauth-grant-revocation.md) says when a grant counts as gone.
+Erasure makes no call to GitHub and revokes nothing there. So every owner with a stored token gets the second outcome.
 
-Tests: `crates/catalog/tests/account_erasure.rs`, `crates/catalog/tests/account_erasure_collection.rs`, `crates/catalog/tests/account_erasure_state.rs`, `crates/catalog/tests/account_erasure_stalled.rs`.
+Tests: `crates/catalog/tests/account_erasure.rs`, `crates/catalog/tests/account_erasure_collection.rs`, `crates/catalog/tests/account_erasure_state.rs`.

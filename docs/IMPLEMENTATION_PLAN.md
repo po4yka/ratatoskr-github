@@ -1,8 +1,7 @@
 # GitHub Catalog implementation plan
 
 1. Scaffold service, typed config, telemetry, errors, health, and schema. *(implemented)*
-2. Implement encrypted account credentials, PAT then OAuth PKCE, scopes, revoke. *(partly implemented:
-   the OAuth PKCE authorization flow is planned)*
+2. Implement encrypted account credentials, personal access tokens, scopes. *(implemented)*
 3. Implement stable repository identity, aliases, metadata, and conditional requests. *(implemented)*
 4. Implement full star snapshot with atomic authority and checkpoints. *(implemented)*
 5. Add safe incremental scans and scheduled reconciliation. *(implemented in the library; no bus
