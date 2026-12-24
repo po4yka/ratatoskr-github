@@ -5,6 +5,7 @@
 
 use uuid::Uuid;
 
+use crate::backup_policy::mark_backup_policy_dirty_for_in_tx;
 use crate::database::{Database, PersistenceError};
 
 /// Failure modes of identity and alias operations.
@@ -49,8 +50,7 @@ impl AliasKind {
     }
 }
 
-/// Records an alias as the live alias of a repository.
-/// Records an alias as the live alias of a repository.
+/// Records an alias as the only live alias of its kind of a repository.
 ///
 /// # Errors
 ///
@@ -68,18 +68,7 @@ pub async fn record_alias(
         .begin()
         .await
         .map_err(PersistenceError::Query)?;
-    if let Some((_, holder)) = active_alias_holder_in_tx(&mut transaction, kind, value).await? {
-        if holder != repository_id {
-            return Err(IdentityError::LiveAliasConflict);
-        }
-        // Already live and ours: recording again changes nothing.
-        transaction
-            .commit()
-            .await
-            .map_err(PersistenceError::Query)?;
-        return Ok(());
-    }
-    reactivate_alias_in_tx(&mut transaction, repository_id, kind, value).await?;
+    make_current_in_tx(&mut transaction, repository_id, kind, value).await?;
     transaction
         .commit()
         .await
@@ -162,6 +151,53 @@ pub(crate) async fn upsert_repository_in_tx(
     Ok(stored_id)
 }
 
+/// Makes `value` the only live alias of `kind` of the repository, and returns the id of the alias.
+///
+/// A repository has one name at a time, so every other live alias of that kind becomes history that
+/// leads to the new one. A changed `owner/name` marks the backup policy.
+async fn make_current_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repository_id: Uuid,
+    kind: AliasKind,
+    value: &str,
+) -> Result<Uuid, IdentityError> {
+    let (alias_id, activated) = match active_alias_holder_in_tx(transaction, kind, value).await? {
+        Some((_, holder)) if holder != repository_id => {
+            return Err(IdentityError::LiveAliasConflict);
+        }
+        Some((alias_id, _)) => (alias_id, false),
+        None => {
+            // Two observations of different names take turns, so that one of them stays live.
+            sqlx::query(
+                "select 1 from github_catalog.repositories
+                     where repository_id = $1 for no key update",
+            )
+            .bind(repository_id)
+            .execute(&mut **transaction)
+            .await
+            .map_err(PersistenceError::Query)?;
+            let alias_id = reactivate_alias_in_tx(transaction, repository_id, kind, value).await?;
+            (alias_id, true)
+        }
+    };
+    let replaced = sqlx::query(
+        "update github_catalog.repository_aliases
+         set status = 'superseded', redirect_to = $1
+         where repository_id = $2 and alias_kind = $3 and status = 'active' and alias_id <> $1",
+    )
+    .bind(alias_id)
+    .bind(repository_id)
+    .bind(kind.as_str())
+    .execute(&mut **transaction)
+    .await
+    .map_err(PersistenceError::Query)?
+    .rows_affected();
+    if kind == AliasKind::OwnerName && (activated || replaced > 0) {
+        mark_backup_policy_dirty_for_in_tx(transaction, repository_id).await?;
+    }
+    Ok(alias_id)
+}
+
 async fn active_alias_holder_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     kind: AliasKind,
@@ -217,23 +253,28 @@ async fn reactivate_alias_in_tx(
     Ok(inserted)
 }
 
+/// Ends a live alias that the evidence says is gone, also when another repository holds it.
 async fn supersede_alias_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     kind: AliasKind,
     superseded_value: &str,
     redirect_to: Uuid,
 ) -> Result<(), PersistenceError> {
-    sqlx::query(
+    let former_holder: Option<Uuid> = sqlx::query_scalar(
         "update github_catalog.repository_aliases
          set status = 'superseded', redirect_to = $1
-         where alias_kind = $2 and alias_value = $3 and status = 'active'",
+         where alias_kind = $2 and alias_value = $3 and status = 'active'
+         returning repository_id",
     )
     .bind(redirect_to)
     .bind(kind.as_str())
     .bind(superseded_value)
-    .execute(&mut **transaction)
+    .fetch_optional(&mut **transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    if let (AliasKind::OwnerName, Some(former_holder)) = (kind, former_holder) {
+        mark_backup_policy_dirty_for_in_tx(transaction, former_holder).await?;
+    }
     Ok(())
 }
 
@@ -260,20 +301,8 @@ pub async fn apply_alias_observation(
         .map_err(PersistenceError::Query)?;
     let repository_id = upsert_repository_in_tx(&mut transaction, provider_repository_id).await?;
 
-    // The observed value must end up as this repository's live alias. When it
-    // is already live but held by another repository the claim is rejected;
-    // when it is already ours the existing row is reused.
-    let alias_id = match active_alias_holder_in_tx(&mut transaction, kind, observed_value).await? {
-        Some((alias_id, holder)) => {
-            if holder != repository_id {
-                return Err(IdentityError::LiveAliasConflict);
-            }
-            alias_id
-        }
-        None => {
-            reactivate_alias_in_tx(&mut transaction, repository_id, kind, observed_value).await?
-        }
-    };
+    let alias_id =
+        make_current_in_tx(&mut transaction, repository_id, kind, observed_value).await?;
 
     // Superseding is idempotent: re-delivered rename evidence finds no live
     // row for the old value and updates nothing.

@@ -122,6 +122,8 @@ pub(crate) async fn execute_list_membership<G: MutationApi>(
         serde_json::json!({ "via": "mutation", "desired_list_ids": desired }),
     )
     .await?;
+    crate::backup_policy::mark_backup_policy_dirty_for_in_tx(&mut transaction, repository_id)
+        .await?;
     finish_with_replay_guard(transaction, inserted, idempotency_key, true).await
 }
 

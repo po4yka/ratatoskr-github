@@ -5,11 +5,14 @@ use crate::envelopes::{EnvelopeBuildError, backup_policy_apply_envelope};
 use crate::messaging::enqueue;
 use ratatoskr_backup_contracts::{
     BackupExclusion, BackupExclusionScope, BackupPriorityHint, DesiredBackupPolicy,
-    ExclusionExpression, MirrorCadence, PolicyAcknowledged, PolicyOutcome, RepositoryBackupEntry,
+    ExclusionExpression, GitHubOwnerLogin, GitHubRepositoryName, GitHubRepositorySource,
+    MirrorCadence, PolicyAcknowledged, PolicyOutcome, RepositoryBackupEntry,
 };
 use ratatoskr_event_envelope::ProducerName;
-use ratatoskr_identifiers::{EntityRef, Extensions, WireTimestamp};
-use sqlx::PgConnection;
+use ratatoskr_identifiers::{EntityRef, Extensions, TenantRef, UserId, WireTimestamp};
+use sha2::{Digest as _, Sha256};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -25,6 +28,8 @@ pub struct BackupPolicyInput {
     priority: String,
     size_hint_bytes: Option<u64>,
     exclusions: Vec<(String, String)>,
+    source: Option<GitHubRepositorySource>,
+    user_ids: Vec<UserId>,
 }
 impl BackupPolicyInput {
     /// Creates a mirror-governed input.
@@ -46,7 +51,23 @@ impl BackupPolicyInput {
                 .into_iter()
                 .map(|(a, b)| (a.to_owned(), b.to_owned()))
                 .collect(),
+            source: None,
+            user_ids: Vec::new(),
         }
+    }
+    /// Adds the current name of the repository on GitHub.
+    #[must_use]
+    pub fn with_source(mut self, source: Option<GitHubRepositorySource>) -> Self {
+        self.source = source;
+        self
+    }
+    /// Adds the users in whose catalog the repository is, in any order.
+    #[must_use]
+    pub fn with_users(mut self, mut user_ids: Vec<UserId>) -> Self {
+        user_ids.sort_unstable();
+        user_ids.dedup();
+        self.user_ids = user_ids;
+        self
     }
     /// Creates an excluded input.
     #[must_use]
@@ -58,6 +79,8 @@ impl BackupPolicyInput {
             priority: "standard".to_owned(),
             size_hint_bytes: None,
             exclusions: Vec::new(),
+            source: None,
+            user_ids: Vec::new(),
         }
     }
 }
@@ -164,6 +187,78 @@ pub(crate) async fn mark_backup_policy_dirty_in_tx(
     .map_err(PersistenceError::Query)?;
     Ok(())
 }
+
+/// Marks the policy dirty when it holds `repository_id`. A repository without a mirroring mode is in
+/// no policy, and the change of its mode marks the policy.
+pub(crate) async fn mark_backup_policy_dirty_for_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repository_id: Uuid,
+) -> Result<(), PersistenceError> {
+    let governed: bool = sqlx::query_scalar(
+        "select exists (select 1 from github_catalog.repositories
+                        where repository_id = $1 and mode in ('auto', 'tracked'))",
+    )
+    .bind(repository_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(PersistenceError::Query)?;
+    if governed {
+        mark_backup_policy_dirty_in_tx(tx).await?;
+    }
+    Ok(())
+}
+
+/// Removes `owner` from every stored policy, after its rows are gone.
+///
+/// The mark comes first: it waits for a publication that has read the user already, and the next
+/// one reads a catalog without the user. A command that names the user is deleted also when it was
+/// not sent yet, because the next version replaces it. The forgotten fingerprint makes sure that
+/// there is a next version.
+pub(crate) async fn erase_user_from_policies_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: TenantRef,
+) -> Result<(), PersistenceError> {
+    mark_backup_policy_dirty_in_tx(tx).await?;
+    let user_id = owner.user_id().to_string();
+    let named = serde_json::json!([{ "user_ids": [user_id] }]);
+    sqlx::query(
+        "update github_catalog.backup_policy_publications
+         set document = jsonb_set(document, '{repositories}', (
+             select jsonb_agg(
+                 case when entry ? 'user_ids'
+                      then jsonb_set(entry, '{user_ids}', (entry -> 'user_ids') - $1::text)
+                      else entry end
+                 order by position)
+             from jsonb_array_elements(document -> 'repositories')
+                 with ordinality as listed (entry, position)))
+         where document -> 'repositories' @> $2",
+    )
+    .bind(&user_id)
+    .bind(&named)
+    .execute(&mut **tx)
+    .await
+    .map_err(PersistenceError::Query)?;
+    let withdrawn = sqlx::query(
+        "delete from github_catalog.outbox
+         where subject = 'cmd.vault.backup_policy.apply_requested.v1'
+           and payload #> '{payload,policy,repositories}' @> $1",
+    )
+    .bind(&named)
+    .execute(&mut **tx)
+    .await
+    .map_err(PersistenceError::Query)?
+    .rows_affected();
+    if withdrawn > 0 {
+        sqlx::query(
+            "update github_catalog.backup_policy_publication_cursor set last_fingerprint = null",
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(PersistenceError::Query)?;
+    }
+    Ok(())
+}
+
 /// Publishes the complete current desired state once the durable deadline has elapsed.
 /// # Errors
 /// Returns [`BackupPolicyError`] when derivation or atomic persistence fails.
@@ -183,7 +278,9 @@ pub async fn publish_due_backup_policy(
         return Ok(PublicationOutcome::Pending);
     }
     let inputs = load_inputs(&mut tx).await?;
-    let fingerprint = serde_json::to_string(&inputs).map_err(BackupPolicyError::Serialization)?;
+    // A digest, so that the size of the catalog has no effect and no user id is stored twice.
+    let state = serde_json::to_vec(&inputs).map_err(BackupPolicyError::Serialization)?;
+    let fingerprint = crate::metadata::sha256_hex(&Sha256::digest(state));
     if cursor.3.as_deref() == Some(&fingerprint) {
         settle(&mut tx, cursor.0, cursor.2, &fingerprint).await?;
         tx.commit().await.map_err(PersistenceError::Query)?;
@@ -301,31 +398,128 @@ fn to_entry(input: &BackupPolicyInput) -> Result<RepositoryBackupEntry, BackupPo
         repository_ref,
         mirror_cadence,
         priority_hint,
+        source: input.source.clone(),
+        user_ids: input.user_ids.clone(),
         size_hint_bytes: input.size_hint_bytes,
         exclusions,
     })
 }
+/// The stored values of one governed repository.
+struct GovernedRow {
+    repository_id: Uuid,
+    mirror_cadence: String,
+    priority_hint: String,
+    size_hint_bytes: Option<i64>,
+    exclusions: serde_json::Value,
+    full_name: Option<String>,
+    owner_refs: Vec<String>,
+}
+impl GovernedRow {
+    fn read(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            repository_id: row.try_get("repository_id")?,
+            mirror_cadence: row.try_get("mirror_cadence")?,
+            priority_hint: row.try_get("priority_hint")?,
+            size_hint_bytes: row.try_get("size_hint_bytes")?,
+            exclusions: row.try_get("exclusions")?,
+            full_name: row.try_get("full_name")?,
+            owner_refs: row.try_get("owner_refs")?,
+        })
+    }
+}
 async fn load_inputs(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Vec<BackupPolicyInput>, BackupPolicyError> {
-    let rows:Vec<(Uuid,String,String,Option<i64>,serde_json::Value)>=sqlx::query_as("select r.repository_id,coalesce(p.mirror_cadence,'daily'),coalesce(p.priority_hint,'standard'),p.size_hint_bytes,coalesce(p.exclusions,'[]'::jsonb) from github_catalog.repositories r left join github_catalog.backup_policies p on p.repository_id=r.repository_id where r.mode in ('auto','tracked') and coalesce(p.policy_level,'git_mirror') in ('git_mirror','git_mirror_with_lfs','complete_archive') order by r.repository_id").fetch_all(&mut **tx).await.map_err(PersistenceError::Query)?;
-    rows.into_iter()
-        .map(|(id, cadence, priority, size, exclusions)| {
-            let exclusions: Vec<RawExclusion> =
-                serde_json::from_value(exclusions).map_err(|_| invalid("exclusions"))?;
-            Ok(BackupPolicyInput::mirror(
-                &format!("repository:{id}"),
-                &cadence,
-                &priority,
-                size.map(|n| u64::try_from(n).map_err(|_| invalid("size_hint_bytes")))
-                    .transpose()?,
-                exclusions
-                    .iter()
-                    .map(|item| (item.scope.as_str(), item.expression.as_str()))
-                    .collect(),
-            ))
-        })
+    // `holder` follows the rule of `repository_query!` in `reads.rs`: a user has a repository while
+    // the user stars it, tracks it or has it in a list that exists.
+    let rows = sqlx::query(
+        "with holder as (
+             select account.owner_ref, star.repository_id
+             from github_catalog.current_star_state star
+             join github_catalog.github_accounts account on account.account_id = star.account_id
+             where star.starred
+             union
+             select watch.owner_ref, watch.repository_id
+             from github_catalog.repository_watches watch where watch.enabled
+             union
+             select account.owner_ref, member.repository_id
+             from github_catalog.star_list_memberships member
+             join github_catalog.star_lists list on list.list_id = member.list_id
+             join github_catalog.github_accounts account on account.account_id = list.account_id
+             where member.member and list.status = 'active'
+         ), users as (
+             select entry.repository_id, array_agg(entry.owner_ref) as owner_refs
+             from github_catalog.user_repositories entry
+             join holder using (owner_ref, repository_id)
+             group by entry.repository_id
+         ), names as (
+             select distinct on (repository_id) repository_id, alias_value
+             from github_catalog.repository_aliases
+             where alias_kind = 'owner_name' and status = 'active'
+             order by repository_id, created_at desc
+         )
+         select r.repository_id, coalesce(p.mirror_cadence, 'daily') as mirror_cadence,
+                coalesce(p.priority_hint, 'standard') as priority_hint, p.size_hint_bytes,
+                coalesce(p.exclusions, '[]'::jsonb) as exclusions,
+                names.alias_value as full_name,
+                coalesce(users.owner_refs, '{}') as owner_refs
+         from github_catalog.repositories r
+         left join github_catalog.backup_policies p on p.repository_id = r.repository_id
+         left join names on names.repository_id = r.repository_id
+         left join users on users.repository_id = r.repository_id
+         where r.mode in ('auto', 'tracked')
+           and coalesce(p.policy_level, 'git_mirror')
+               in ('git_mirror', 'git_mirror_with_lfs', 'complete_archive')
+         order by r.repository_id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(PersistenceError::Query)?;
+    rows.iter()
+        .map(|row| to_input(&GovernedRow::read(row).map_err(PersistenceError::Query)?))
         .collect()
+}
+fn to_input(row: &GovernedRow) -> Result<BackupPolicyInput, BackupPolicyError> {
+    let exclusions: Vec<RawExclusion> =
+        serde::Deserialize::deserialize(&row.exclusions).map_err(|_| invalid("exclusions"))?;
+    let source = row.full_name.as_deref().and_then(github_source);
+    if row.full_name.is_some() && source.is_none() {
+        tracing::warn!(
+            repository_id = %row.repository_id,
+            "the backup policy leaves out a repository name that the contract refuses"
+        );
+    }
+    let size = row
+        .size_hint_bytes
+        .map(|n| u64::try_from(n).map_err(|_| invalid("size_hint_bytes")))
+        .transpose()?;
+    // An owner that is not a Ratatoskr user can have no access to a mirror.
+    let user_ids = row
+        .owner_refs
+        .iter()
+        .filter_map(|owner| TenantRef::parse(owner).ok())
+        .map(TenantRef::user_id)
+        .collect();
+    Ok(BackupPolicyInput::mirror(
+        &format!("repository:{}", row.repository_id),
+        &row.mirror_cadence,
+        &row.priority_hint,
+        size,
+        exclusions
+            .iter()
+            .map(|item| (item.scope.as_str(), item.expression.as_str()))
+            .collect(),
+    )
+    .with_source(source)
+    .with_users(user_ids))
+}
+/// Splits a stored `owner/name`. `RepositoryFullName` is narrower than GitHub: it refuses `.github`.
+fn github_source(full_name: &str) -> Option<GitHubRepositorySource> {
+    let (owner, name) = full_name.split_once('/')?;
+    Some(GitHubRepositorySource {
+        owner: GitHubOwnerLogin::parse(owner).ok()?,
+        name: GitHubRepositoryName::parse(name).ok()?,
+    })
 }
 #[derive(Debug, serde::Deserialize)]
 struct RawExclusion {

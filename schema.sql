@@ -475,7 +475,9 @@ create table if not exists github_catalog.backup_policies (
 );
 
 -- One cursor serializes whole-catalog desired-policy versions and keeps the trailing debounce
--- durable across restart. Policy bodies are immutable audit evidence, never actual backup state.
+-- durable across restart. Policy bodies are audit evidence, never actual backup state. Only the erasure of
+-- an account changes one: it removes the user. A fingerprint is a SHA-256 digest, and it can repeat, because
+-- the desired state can return to an earlier one.
 create table if not exists github_catalog.backup_policy_publication_cursor (
     scope text primary key check (scope = 'catalog'),
     dirty_generation bigint not null default 0,
@@ -487,7 +489,7 @@ create table if not exists github_catalog.backup_policy_publication_cursor (
 );
 create table if not exists github_catalog.backup_policy_publications (
     policy_version bigint primary key check (policy_version > 0),
-    fingerprint text not null unique,
+    fingerprint text not null,
     document jsonb not null check (jsonb_typeof(document) = 'object'),
     created_at timestamptz not null default now()
 );

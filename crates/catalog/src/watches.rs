@@ -185,6 +185,7 @@ pub async fn register_repository_analysis_watch(
     .fetch_one(&mut *tx)
     .await
     .map_err(PersistenceError::Query)?;
+    crate::backup_policy::mark_backup_policy_dirty_for_in_tx(&mut tx, repository_id).await?;
     tx.commit().await.map_err(PersistenceError::Query)?;
     Ok(WatchRegistration { watch_id })
 }
@@ -212,9 +213,9 @@ pub async fn set_repository_analysis_watch_enabled(
     .fetch_optional(&mut *tx)
     .await
     .map_err(PersistenceError::Query)?;
-    if let (true, Some((owner_ref, repository_id))) = (enabled, watched) {
-        let entry = (repository_id, OffsetDateTime::now_utc());
-        enter_owner_repositories_in_tx(&mut tx, &owner_ref, &[entry]).await?;
+    if let (true, Some((owner_ref, repository_id))) = (enabled, &watched) {
+        let entry = (*repository_id, OffsetDateTime::now_utc());
+        enter_owner_repositories_in_tx(&mut tx, owner_ref, &[entry]).await?;
     }
     sqlx::query(
         "update github_catalog.repository_watches set enabled = $2, updated_at = now()
@@ -225,6 +226,9 @@ pub async fn set_repository_analysis_watch_enabled(
     .execute(&mut *tx)
     .await
     .map_err(PersistenceError::Query)?;
+    if let Some((_, repository_id)) = watched {
+        crate::backup_policy::mark_backup_policy_dirty_for_in_tx(&mut tx, repository_id).await?;
+    }
     tx.commit().await.map_err(PersistenceError::Query)?;
     Ok(())
 }

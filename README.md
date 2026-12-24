@@ -232,7 +232,7 @@ A later failure does not roll back an earlier successful external action. Respon
 
 GitHub Catalog stores desired state; Git Vault owns actual storage state.
 
-Catalog uses `ratatoskr-backup-contracts` at the immutable revision that `Cargo.toml` pins. A durable trailing debounce coalesces mode/star-governance changes, then atomically writes an immutable policy version and a complete `cmd.vault.backup_policy.apply_requested.v1` command envelope to the outbox. Vault feedback arrives as `evt.vault.backup_policy.acknowledged.v1`; accepted means only that Vault accepted the requested policy version, not that a mirror, retention action, or restore succeeded.
+Catalog uses `ratatoskr-backup-contracts` at the immutable revision that `Cargo.toml` pins. A durable trailing debounce coalesces the changes of modes, stars, lists, watches and names, then atomically writes a numbered policy version and a complete `cmd.vault.backup_policy.apply_requested.v1` command envelope to the outbox. Vault feedback arrives as `evt.vault.backup_policy.acknowledged.v1`; accepted means only that Vault accepted the requested policy version, not that a mirror, retention action, or restore succeeded.
 
 Policy levels:
 

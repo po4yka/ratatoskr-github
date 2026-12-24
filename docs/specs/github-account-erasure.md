@@ -7,7 +7,7 @@ How the catalog removes everything it holds for one owner. The caller gets an ou
 ## What is deleted
 
 - One transaction deletes the owner's accounts, credentials, stars, lists, queued sync commands, sync runs, checkpoints, staging rows, watermarks, watches, analysis requests and links, audit rows and action attempts.
-- Outbox rows of the owner go too. They are matched by the `tenant_id` of the envelope. The catalog-wide backup policy command has none and stays.
+- Outbox rows of the owner go too. They are matched by the `tenant_id` of the envelope. The backup policy command has none. It is deleted when its policy names the owner, and it stays otherwise.
 - Inbox rows stay. A row holds the id of a message and its outcome, and names no owner.
 - Rows of other owners stay.
 
@@ -16,7 +16,8 @@ How the catalog removes everything it holds for one owner. The caller gets an ou
 - A repository that the owner reached is deleted with its aliases, metadata, revisions and backup policy only when no row of another owner refers to it. Another owner's action attempt counts as such a row.
 - A repository that the owner never reached stays, even when nobody refers to it.
 - README bytes are deleted only when no remaining metadata and no remaining analysis request names their digest.
-- When at least one repository was deleted, the backup policy is marked as changed, so Vault receives a new desired state.
+- The stored backup policies lose the id of the owner, and the policy is marked as changed, so Vault receives a state without the owner. See [Backup policy publication](vault-backup-policy-publication.md#erasure-of-a-user).
+- A policy command that was already sent stays in the stream of the broker until its retention ends.
 
 ## Operation record
 

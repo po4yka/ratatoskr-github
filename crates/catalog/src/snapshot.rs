@@ -342,6 +342,7 @@ async fn apply_authority_and_complete(
     clear_staging(&mut transaction, run_id).await?;
     let (pages_processed, items_observed) =
         complete_run_row(&mut transaction, run_id, additions, unstar_count).await?;
+    crate::backup_policy::mark_backup_policy_dirty_in_tx(&mut transaction).await?;
 
     transaction
         .commit()
