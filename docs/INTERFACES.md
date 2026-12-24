@@ -48,15 +48,17 @@ Schedule registration is not an interface of this service: an operator registers
 
 Repository/star/list/policy events, operation progress/results, Knowledge analysis requests, and Vault desired-policy commands. Every outbox row stores the complete canonical envelope
 (`EventEnvelope` or `CommandEnvelope`) under a class-prefixed subject, and the envelope id is the
-row id, which the relay sends as `Nats-Msg-Id`. Two subjects are relayed:
+row id, which the relay sends as `Nats-Msg-Id`. Besides the operation reports above, three subjects are relayed:
 
 - `evt.knowledge.repository_analysis.requested.v1`, an `EventEnvelope` around
   `RepositoryAnalysisRequested` (producer `ratatoskr-github`, aggregate `repository:<id>`,
   correlation `repository_analysis:<request id>`, tenant the owner), created for an enabled
-  metadata-delta watch and for each new combined metadata and README source revision;
+  metadata-delta watch and for each change of the combined metadata and README source revision;
 - `cmd.vault.backup_policy.apply_requested.v1`, a `CommandEnvelope` around
   `VaultBackupPolicyApplyRequested` (aggregate and correlation `backup_policy:<version>`, no
-  tenant because the policy is catalog-wide).
+  tenant because the policy is catalog-wide);
+- `evt.platform.notification.raised.v1`, an `EventEnvelope` around `NotificationRaised` (tenant the
+  owner), created when GitHub refuses the token of an account.
 
 ## Inbound facts
 

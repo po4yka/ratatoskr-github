@@ -246,6 +246,9 @@ fn item_count_as_i32(items: &[crate::provider::StarredItem]) -> i32 {
     i32::try_from(items.len()).unwrap_or(i32::MAX)
 }
 
+/// The code of a run that ended because GitHub refused the token.
+pub(crate) const TOKEN_REFUSED: &str = "token_refused";
+
 /// Why a run failed: the reason for the operator, and the part that a user may see.
 pub(crate) struct RunFailure<'a> {
     pub(crate) reason: String,
@@ -259,6 +262,7 @@ impl RunFailure<'_> {
         Self {
             reason: error.to_string(),
             code: match error {
+                ProviderError::TokenRefused => TOKEN_REFUSED,
                 ProviderError::Unauthorized | ProviderError::PermissionMissing => "access_refused",
                 _ => "provider_unavailable",
             },

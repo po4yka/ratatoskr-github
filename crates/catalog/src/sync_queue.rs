@@ -18,6 +18,7 @@ use crate::envelopes::{Report, SyncStage, enqueue_operation_report};
 use crate::incremental::{IncrementalScanOutcome, run_incremental_scan};
 use crate::provider::{GithubApi, ReqwestGithubApi};
 use crate::rate_limit::{RateLimitLedger, TokenRef};
+use crate::reauthorization::{needs_new_token, note_failed_run};
 use crate::snapshot::{FullSnapshotOutcome, run_full_snapshot};
 use crate::star_lists::{StarListSnapshotOutcome, run_star_list_snapshot};
 
@@ -59,12 +60,14 @@ struct Pending {
 /// How one of the two scans ended.
 enum Scan {
     Succeeded,
-    Failed,
+    Failed(Uuid),
     Paused(SystemTime),
 }
 
 /// A scan failed inside this service, not at GitHub. The class is safe to log.
 struct InternalFailure(&'static str);
+
+const STATE_NOT_STORED: InternalFailure = InternalFailure("account_state");
 
 /// Runs the oldest due command until it ends or has to wait.
 ///
@@ -94,10 +97,19 @@ pub async fn run_next_sync_command(
     let Some(key) = key else {
         return finish(database, &command, Report::CredentialUnavailable).await;
     };
+    // Taken before the token, so that a token that is stored later is not mistaken for this one.
+    let used_since = OffsetDateTime::now_utc();
     let credential = match load_active_pat(database, command.account_id, key).await {
         Ok(credential) => credential,
         Err(CredentialError::Persistence(error)) => return Err(error.into()),
-        Err(_) => return finish(database, &command, Report::CredentialUnavailable).await,
+        Err(_) => {
+            let report = if needs_new_token(database, command.account_id).await? {
+                Report::ReauthorizationRequired
+            } else {
+                Report::CredentialUnavailable
+            };
+            return finish(database, &command, report).await;
+        }
     };
     let gateway = github.clone().authenticated(credential);
     let token = TokenRef::from_label(command.account_id.to_string());
@@ -107,7 +119,15 @@ pub async fn run_next_sync_command(
     } else {
         let succeeded = match scan_stars(database, &gateway, ledger, &token, &mut command).await {
             Ok(Scan::Succeeded) => true,
-            Ok(Scan::Failed) => false,
+            Ok(Scan::Failed(run_id)) => {
+                match note_failed_run(database, command.account_id, used_since, run_id).await {
+                    Ok(true) => {
+                        return finish(database, &command, Report::ReauthorizationRequired).await;
+                    }
+                    Ok(false) => false,
+                    Err(_) => return retry(database, &command, &STATE_NOT_STORED).await,
+                }
+            }
             Ok(Scan::Paused(until)) => return wait_for_budget(database, &command, until).await,
             Err(failure) => return retry(database, &command, &failure).await,
         };
@@ -129,7 +149,15 @@ pub async fn run_next_sync_command(
         .await
     {
         Ok(StarListSnapshotOutcome::Completed { .. }) => true,
-        Ok(StarListSnapshotOutcome::Failed { .. }) => false,
+        Ok(StarListSnapshotOutcome::Failed { run_id }) => {
+            if note_failed_run(database, command.account_id, used_since, run_id)
+                .await
+                .is_err()
+            {
+                return retry(database, &command, &STATE_NOT_STORED).await;
+            }
+            false
+        }
         Ok(StarListSnapshotOutcome::Paused { retry_at, .. }) => {
             return wait_for_budget(database, &command, retry_at).await;
         }
@@ -187,7 +215,7 @@ async fn scan_stars<G: GithubApi>(
             .map_err(|_| InternalFailure("incremental"))?
         {
             IncrementalScanOutcome::Completed { .. } => return Ok(Scan::Succeeded),
-            IncrementalScanOutcome::Failed { .. } => return Ok(Scan::Failed),
+            IncrementalScanOutcome::Failed { run_id } => return Ok(Scan::Failed(run_id)),
             IncrementalScanOutcome::Paused { retry_at, .. } => return Ok(Scan::Paused(retry_at)),
             IncrementalScanOutcome::DeferredToFull(outcome) => return Ok(full_scan(&outcome)),
             IncrementalScanOutcome::GapDetected { .. } => {
@@ -212,7 +240,7 @@ async fn scan_stars<G: GithubApi>(
 const fn full_scan(outcome: &FullSnapshotOutcome) -> Scan {
     match outcome {
         FullSnapshotOutcome::Completed { .. } => Scan::Succeeded,
-        FullSnapshotOutcome::Failed { .. } => Scan::Failed,
+        FullSnapshotOutcome::Failed { run_id } => Scan::Failed(*run_id),
         FullSnapshotOutcome::Paused { retry_at, .. } => Scan::Paused(*retry_at),
     }
 }

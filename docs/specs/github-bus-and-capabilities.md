@@ -20,8 +20,9 @@ Each outbox row stores the complete canonical envelope. The envelope id is the r
 | `evt.knowledge.repository_analysis.requested.v1` | `EventEnvelope`, producer `ratatoskr-github` | the owner |
 | `cmd.vault.backup_policy.apply_requested.v1` | `CommandEnvelope` around `VaultBackupPolicyApplyRequested` | none, because the policy covers the whole catalog |
 | `evt.platform.operation.reported.v1` | `EventEnvelope` around `OperationReported`, producer `ratatoskr-github` ([sync-scheduling](sync-scheduling.md)) | the owner |
+| `evt.platform.notification.raised.v1` | `EventEnvelope` around `NotificationRaised`, producer `ratatoskr-github` ([a refused token](account-credential-reconnect.md#a-refused-token)) | the owner |
 
-- The relay publishes these three subjects only. A row with another subject stops the relay with an error.
+- The relay publishes these four subjects only. A row with another subject stops the relay with an error.
 - The relay looks for work every second, takes up to 32 rows and dispatches up to 64 per tick.
 - `published_at` is set only after the broker acknowledges the publish. The wait for that acknowledgement is 5 s.
 - A failure increments `attempt_count`, stores `last_error` (`publish_failed`, `ack_failed`, `ack_timeout` or `payload_too_large`) and moves `next_attempt_at` forward by an exponential delay of at most 300 s.

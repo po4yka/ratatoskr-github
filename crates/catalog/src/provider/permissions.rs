@@ -219,7 +219,7 @@ fn refusal(response: &reqwest::Response) -> Result<(), ProviderError> {
             .contains_key(reqwest::header::RETRY_AFTER);
     match status {
         reqwest::StatusCode::FORBIDDEN if !limited => Ok(()),
-        reqwest::StatusCode::UNAUTHORIZED => Err(ProviderError::Unauthorized),
+        reqwest::StatusCode::UNAUTHORIZED => Err(ProviderError::TokenRefused),
         _ => Err(ProviderError::UnexpectedStatus {
             status: status.as_u16(),
         }),

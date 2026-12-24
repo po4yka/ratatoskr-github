@@ -6,8 +6,8 @@
 use ratatoskr_backup_contracts::{DesiredBackupPolicy, VaultBackupPolicyApplyRequested};
 use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope, WarningEnvelope};
 use ratatoskr_event_envelope::{
-    CommandEnvelope, CommandPayload as _, EnvelopeSchemaVersion, EventEnvelope, EventPayload as _,
-    ProducerName,
+    CommandEnvelope, CommandPayload as _, EnvelopeSchemaVersion, EventEnvelope, EventPayload,
+    EventType, ProducerName,
 };
 use ratatoskr_github_contracts::RepositoryAnalysisRequested;
 use ratatoskr_identifiers::{
@@ -45,23 +45,42 @@ pub(crate) fn analysis_requested_envelope(
     event_id: Uuid,
     request: &RepositoryAnalysisRequested,
 ) -> Result<serde_json::Value, EnvelopeBuildError> {
+    owner_event_envelope(
+        event_id,
+        RepositoryAnalysisRequested::event_type(),
+        EntityRef::parse(&format!("repository:{}", request.repository_id))
+            .map_err(|_| EnvelopeBuildError::Identity)?,
+        EntityRef::parse(&format!("repository_analysis:{}", request.request_id))
+            .map_err(|_| EnvelopeBuildError::Identity)?,
+        request.owner,
+        request,
+    )
+}
+
+/// Wraps a fact about one owner in the event envelope stored in the outbox.
+pub(crate) fn owner_event_envelope<P: EventPayload>(
+    event_id: Uuid,
+    event_type: EventType,
+    aggregate_id: EntityRef,
+    correlation_id: EntityRef,
+    owner: TenantRef,
+    payload: &P,
+) -> Result<serde_json::Value, EnvelopeBuildError> {
     let mut envelope = EventEnvelope {
         event_id: EventId(event_id),
-        event_type: RepositoryAnalysisRequested::event_type(),
+        event_type,
         occurred_at: WireTimestamp::now(),
         producer: ProducerName::parse(PRODUCER).map_err(|_| EnvelopeBuildError::Identity)?,
-        aggregate_id: EntityRef::parse(&format!("repository:{}", request.repository_id))
-            .map_err(|_| EnvelopeBuildError::Identity)?,
-        correlation_id: EntityRef::parse(&format!("repository_analysis:{}", request.request_id))
-            .map_err(|_| EnvelopeBuildError::Identity)?,
+        aggregate_id,
+        correlation_id,
         causation_id: None,
-        tenant_id: Some(request.owner),
+        tenant_id: Some(owner),
         schema_version: EnvelopeSchemaVersion::CURRENT,
         payload: serde_json::Map::new(),
         extensions: Extensions::default(),
     };
     envelope
-        .set_payload(request)
+        .set_payload(payload)
         .map_err(|_| EnvelopeBuildError::Identity)?;
     serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
 }
@@ -122,6 +141,7 @@ pub(crate) enum Report {
     StarListsFailed,
     ProviderFailed,
     CredentialUnavailable,
+    ReauthorizationRequired,
     InternalError,
     AccountNotConnected,
     CommandInvalid,
@@ -135,6 +155,7 @@ impl Report {
             Self::StarsFailed | Self::StarListsFailed => OperationStatus::PartiallySucceeded,
             Self::ProviderFailed
             | Self::CredentialUnavailable
+            | Self::ReauthorizationRequired
             | Self::InternalError
             | Self::AccountNotConnected
             | Self::CommandInvalid => OperationStatus::Failed,
@@ -163,6 +184,11 @@ impl Report {
             Self::CredentialUnavailable => Some((
                 "github.sync.credential_unavailable",
                 "The GitHub account has no usable token. Connect it again.",
+                false,
+            )),
+            Self::ReauthorizationRequired => Some((
+                "github.sync.reauthorization_required",
+                "GitHub no longer accepts the token of this account. Replace the token.",
                 false,
             )),
             Self::InternalError => Some((
@@ -250,21 +276,12 @@ fn operation_reported_envelope(
 ) -> Result<serde_json::Value, EnvelopeBuildError> {
     let operation = EntityRef::parse(&format!("operation:{operation_id}"))
         .map_err(|_| EnvelopeBuildError::Identity)?;
-    let mut envelope = EventEnvelope {
-        event_id: EventId(event_id),
-        event_type: OperationReported::event_type(),
-        occurred_at: WireTimestamp::now(),
-        producer: ProducerName::parse(PRODUCER).map_err(|_| EnvelopeBuildError::Identity)?,
-        aggregate_id: operation.clone(),
-        correlation_id: operation,
-        causation_id: None,
-        tenant_id: Some(TenantRef::parse(owner_ref).map_err(|_| EnvelopeBuildError::Identity)?),
-        schema_version: EnvelopeSchemaVersion::CURRENT,
-        payload: serde_json::Map::new(),
-        extensions: Extensions::default(),
-    };
-    envelope
-        .set_payload(&report.payload(operation_id)?)
-        .map_err(|_| EnvelopeBuildError::Identity)?;
-    serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
+    owner_event_envelope(
+        event_id,
+        OperationReported::event_type(),
+        operation.clone(),
+        operation,
+        TenantRef::parse(owner_ref).map_err(|_| EnvelopeBuildError::Identity)?,
+        &report.payload(operation_id)?,
+    )
 }

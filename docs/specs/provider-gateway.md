@@ -21,7 +21,8 @@ Tests: `crates/catalog/tests/provider_http.rs`, `crates/catalog/tests/config.rs`
 
 | Answer | Repository | README |
 |---|---|---|
-| 401, 403 | unauthorized | not authorized |
+| 401 | token refused | not authorized |
+| 403 | unauthorized | not authorized |
 | 404 | not found | not found |
 
 Tests: `crates/catalog/tests/provider_http.rs`, `crates/catalog/tests/readme_observations.rs`.

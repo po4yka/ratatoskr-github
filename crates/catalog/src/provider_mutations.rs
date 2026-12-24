@@ -147,7 +147,8 @@ impl MutationApi for ReqwestGithubApi {
         let envelope: NodeIdEnvelope = match response.status() {
             reqwest::StatusCode::OK => response.json().await.map_err(ProviderError::Transport)?,
             reqwest::StatusCode::NOT_FOUND => return Err(ProviderError::NotFound),
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => {
                 return Err(ProviderError::Unauthorized);
             }
             status => {
@@ -196,7 +197,8 @@ impl MutationApi for ReqwestGithubApi {
         let header_rate = rate_headers_from(response.headers());
         let envelope: UpdateListsEnvelope = match response.status() {
             reqwest::StatusCode::OK => response.json().await.map_err(ProviderError::Transport)?,
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => {
                 return Err(ProviderError::Unauthorized);
             }
             status => {
@@ -343,7 +345,8 @@ async fn star_write(
     let header_rate = rate_headers_from(response.headers());
     let envelope: MutationEnvelope = match response.status() {
         reqwest::StatusCode::OK => response.json().await.map_err(ProviderError::Transport)?,
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+        reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+        reqwest::StatusCode::FORBIDDEN => {
             return Err(ProviderError::Unauthorized);
         }
         status => {

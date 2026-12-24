@@ -94,18 +94,22 @@ pub async fn accept_sync_command(
         return Ok(AcceptedSyncCommand::Duplicate);
     }
 
-    let account_id: Option<Uuid> = sqlx::query_scalar(
-        "select account_id from github_catalog.github_accounts
-         where owner_ref = $1 and status = 'connected'",
+    let account: Option<(Uuid, String)> = sqlx::query_as(
+        "select account_id, status from github_catalog.github_accounts
+         where owner_ref = $1 and status <> 'revoked'",
     )
     .bind(&command.owner_ref)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
-    let (accepted, report) = match (command.mode, account_id) {
+    let (accepted, report) = match (command.mode, account) {
         (None, _) => (AcceptedSyncCommand::Refused, Report::CommandInvalid),
         (Some(_), None) => (AcceptedSyncCommand::Refused, Report::AccountNotConnected),
-        (Some(mode), Some(account_id)) => {
+        (Some(_), Some((_, status))) if status != "connected" => (
+            AcceptedSyncCommand::Refused,
+            Report::ReauthorizationRequired,
+        ),
+        (Some(mode), Some((account_id, _))) => {
             sqlx::query(
                 "insert into github_catalog.pending_sync_commands
                      (command_id, account_id, operation_id, mode)

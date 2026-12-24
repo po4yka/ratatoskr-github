@@ -29,7 +29,7 @@ impl ReqwestGithubApi {
     ///
     /// # Errors
     ///
-    /// Returns [`ProviderError::Unauthorized`] when GitHub rejects the PAT.
+    /// Returns [`ProviderError::TokenRefused`] when GitHub rejects the PAT.
     pub async fn authenticate_pat(&self, token: &str) -> Result<AuthenticatedUser, ProviderError> {
         let response = self
             .http
@@ -66,9 +66,8 @@ impl ReqwestGithubApi {
                     classic,
                 })
             }
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
-                Err(ProviderError::Unauthorized)
-            }
+            reqwest::StatusCode::UNAUTHORIZED => Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => Err(ProviderError::Unauthorized),
             status => Err(ProviderError::UnexpectedStatus {
                 status: status.as_u16(),
             }),

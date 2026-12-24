@@ -22,7 +22,8 @@ Tests: `services/catalog/tests/track_origination.rs`, `crates/catalog/tests/watc
 
 - An evaluation reads stored state, not the provider's answer. An evaluation that was lost is therefore repaired by the next observation, also when GitHub answers `304`.
 - When the current source revision differs from the checkpoint, the watch queues one request, and the checkpoint moves in the same transaction. A change of only the README counts.
-- A request is unique per watch, content digest and requested contract. The digest covers the owner, the repository, the analysed attributes and the README. Evaluating the same revision again creates nothing.
+- What makes a request new is a move of the checkpoint, not new content. When a repository goes from revision A to B and back to A, the watch queues three requests. Evaluating the current revision again creates nothing.
+- Each request has its own id and its own idempotency key. The id is a UUIDv7 of the moment of the evaluation. Knowledge takes the request with the latest id as the current state of the repository, and it answers a revision that it has analysed before with the stored analysis.
 
 Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watches.rs`.
 
@@ -49,7 +50,8 @@ Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watc
 
 - An answer settles a request only when the owner, the repository id, the numeric id, the request id and the source revision all match and the request is `pending`. Any other answer changes nothing.
 - The same message again is a duplicate and changes nothing.
-- A completion stores the opaque result reference and links it to the repository once per owner.
+- A completion stores the opaque result reference and links it to the repository once per owner. The link keeps the result of the newest request, so an answer that comes late to an older request does not replace it.
+- Knowledge ends a request that still waits there when a newer one for the repository arrives: `failed` with `dependency_unavailable`, retryable. The catalog stores this and sends nothing again, because the newer request covers the current state.
 - A failure stores one of `source_unavailable`, `contract_invalid`, `dependency_unavailable` or `not_authorized`.
 
 Tests: `crates/catalog/tests/watch_analysis_flow.rs`.
