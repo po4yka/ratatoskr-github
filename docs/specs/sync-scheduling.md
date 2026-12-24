@@ -4,18 +4,18 @@ How a command from Platform's scheduler starts a synchronization, and what the P
 
 ## Command
 
-- Platform publishes `cmd.github.sync.requested.v1`. The envelope type is `github.sync.requested.v1`.
-- The service reads `command_type`, `command_id` (a UUID), `operation_id` (a UUID), `tenant_id` in the form `user:<uuid>`, and `payload`. It ignores the other members.
-- The tenant decides the account, because a user has at most one.
-- The payload is an object with one optional member: `mode`, which is `incremental` (the default) or `full`. A payload with any other member is refused, so a mistake in a schedule row is visible in its operation.
+- Platform publishes a `CommandEnvelope` around `GitHubSyncRequested` to `cmd.github.sync.requested.v1`. `ratatoskr-contracts` owns both ([github-sync-command](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/github-sync-command.md)).
+- `aggregate_id` is `operation:<uuid>` and names the operation that the reports are about. `tenant_id` is required.
+- The command covers every connected account of the tenant. A user has at most one here, so that is one account.
+- `mode` is `incremental` or `full`. It has no default. A payload without it, with another mode or with another member is refused, so a mistake in a schedule row is visible in its operation.
 
 ## Acceptance
 
 - The service reads the durable `ratatoskr_github_sync_requests`. [github-bus-and-capabilities](github-bus-and-capabilities.md) has its configuration.
 - One transaction stores the inbox row, the row in `pending_sync_commands` and the first operation report. The message is acknowledged after the commit and before any scan, so a scan is never limited by the acknowledgement wait.
 - The same command id again is a duplicate: no second scan and no second report.
-- An envelope that does not name a command, a user and an operation is terminated without a row, because nobody can be told.
-- A payload outside the grammar, and a user without a connected account, get a `failed` report and no scan.
+- A message that is not a valid envelope, or that names no user or no operation, is terminated without a row, because nobody can be told.
+- A payload outside the contract, and a user without a connected account, get a `failed` report and no scan.
 
 ## Execution
 

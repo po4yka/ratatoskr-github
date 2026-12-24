@@ -117,7 +117,7 @@ pub async fn provision(
                 filter_subject: (*filter).to_owned(),
                 ack_policy: AckPolicy::Explicit,
                 deliver_policy: DeliverPolicy::All,
-                ack_wait: Duration::from_secs(30),
+                ack_wait: Duration::from_secs(if *durable == SYNC_DURABLE { 300 } else { 30 }),
                 ..jetstream::consumer::pull::Config::default()
             })
             .await?;

@@ -61,12 +61,12 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 ] }
 uuid = { version = "1.30.0", features = ["v7"] }
 wiremock = "0.6.5"
-ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
-ratatoskr-github-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
+ratatoskr-github-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6c88e4603952667e05d2c8cd2e455f20f6dcad83" }
 sha2 = "0.11.3"
 
 [workspace.lints.rust]

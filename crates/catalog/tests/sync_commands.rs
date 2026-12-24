@@ -32,11 +32,12 @@ fn envelope(command_id: Uuid, payload: &serde_json::Value) -> serde_json::Value 
     json!({
         "command_id": command_id,
         "command_type": "github.sync.requested.v1",
-        "requested_at": "2026-08-25T00:00:00Z",
-        "operation_id": OPERATION,
+        "issued_at": "2026-08-25T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{OPERATION}"),
+        "correlation_id": format!("operation:{OPERATION}"),
         "tenant_id": format!("user:{USER}"),
-        "correlation_id": "sched/github-sync/occurrence",
-        "idempotency_key": command_id,
+        "schema_version": 1,
         "payload": payload,
     })
 }
@@ -429,7 +430,11 @@ async fn a_star_failure_does_not_stop_the_lists_and_reports_partial_success() ->
         .await;
     mount_empty_graphql(&server).await?;
 
-    accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     step(&database, &server).await?;
 
     assert_eq!(
@@ -454,7 +459,11 @@ async fn a_command_that_established_nothing_reports_a_retryable_failure() -> Tes
     // No mock answers, so GitHub refuses both scans with 404.
     let server = MockServer::start().await;
 
-    accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     step(&database, &server).await?;
 
     let last = reports(&database).await?.pop().ok_or("a report")?;
@@ -467,7 +476,7 @@ async fn a_command_that_established_nothing_reports_a_retryable_failure() -> Tes
 }
 
 #[tokio::test]
-async fn a_command_without_a_mode_scans_incrementally_and_is_recorded_once() -> TestResult {
+async fn an_incremental_command_scans_the_new_stars_and_is_recorded_once() -> TestResult {
     let (database, account_id) = connected().await?;
     seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
     let server = MockServer::start().await;
@@ -483,7 +492,7 @@ async fn a_command_without_a_mode_scans_incrementally_and_is_recorded_once() -> 
     mount_newest_first_page(&server, 2, "[]".to_owned()).await?;
     mount_empty_graphql(&server).await?;
     let command_id = Uuid::now_v7();
-    let command = envelope(command_id, &json!({}));
+    let command = envelope(command_id, &json!({"mode": "incremental"}));
 
     assert_eq!(
         accept(&database, &command).await?,
@@ -526,7 +535,7 @@ async fn a_command_without_a_mode_scans_incrementally_and_is_recorded_once() -> 
 #[tokio::test]
 async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> TestResult {
     let (database, _account_id) = connected().await?;
-    let valid = envelope(Uuid::now_v7(), &json!({}));
+    let valid = envelope(Uuid::now_v7(), &json!({"mode": "incremental"}));
     let changed = |member: &str, value: serde_json::Value| {
         let mut envelope = valid.clone();
         envelope[member] = value;
@@ -536,8 +545,11 @@ async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> T
         json!([]),
         changed("command_type", json!("github.backup_policy.changed.v1")),
         changed("command_id", json!("not-a-uuid")),
-        changed("operation_id", json!("not-a-uuid")),
-        changed("operation_id", json!(null)),
+        changed("aggregate_id", json!("operation:not-a-uuid")),
+        changed("aggregate_id", json!(format!("job:{OPERATION}"))),
+        changed("aggregate_id", json!(null)),
+        changed("schema_version", json!(2)),
+        changed("payload", json!(null)),
         changed("tenant_id", json!(format!("team:{USER}"))),
         changed("tenant_id", json!(null)),
     ] {
@@ -563,9 +575,9 @@ async fn a_payload_outside_the_grammar_fails_the_operation_once() -> TestResult 
     for payload in [
         json!({"mode": "rebuild"}),
         json!({"mode": 1}),
-        // The owner decides the account, so a payload that names one is a mistake.
-        json!({"account": "octocat"}),
-        json!(null),
+        json!({}),
+        // The command covers the account of the owner, so a payload that names one is a mistake.
+        json!({"mode": "full", "account": "octocat"}),
     ] {
         let command = envelope(Uuid::now_v7(), &payload);
         assert_eq!(
@@ -600,7 +612,11 @@ async fn a_command_for_an_owner_without_a_connected_account_fails_the_operation(
     .bind(account_id)
     .execute(database.database.pool())
     .await?;
-    let disconnected = accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    let disconnected = accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     assert_eq!(disconnected, AcceptedSyncCommand::Refused);
     let reported = reports(&database).await?;
     assert_eq!(
@@ -613,7 +629,7 @@ async fn a_command_for_an_owner_without_a_connected_account_fails_the_operation(
     );
 
     // An owner without any account, beside another owner who has one.
-    let mut stranger = envelope(Uuid::now_v7(), &json!({}));
+    let mut stranger = envelope(Uuid::now_v7(), &json!({"mode": "incremental"}));
     stranger["tenant_id"] = json!(format!("user:{}", Uuid::now_v7()));
     assert_eq!(
         accept(&database, &stranger).await?,
@@ -627,7 +643,11 @@ async fn a_command_for_an_owner_without_a_connected_account_fails_the_operation(
 #[tokio::test]
 async fn an_account_without_a_usable_token_fails_the_operation() -> TestResult {
     let (database, _account_id) = connected().await?;
-    accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     sqlx::query("delete from github_catalog.github_account_credentials")
         .execute(database.database.pool())
         .await?;
@@ -669,7 +689,11 @@ async fn an_ordering_gap_runs_a_full_snapshot_in_the_same_command() -> TestResul
     mount_full_listing(&server, 300_000_091).await?;
     mount_empty_graphql(&server).await?;
 
-    accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     step(&database, &server).await?;
 
     assert_eq!(
@@ -792,7 +816,11 @@ async fn a_wait_before_the_lists_does_not_repeat_the_star_scan() -> TestResult {
 async fn an_internal_failure_is_retried_and_then_fails_the_operation() -> TestResult {
     let (database, _account_id) = connected().await?;
     let server = MockServer::start().await;
-    accept(&database, &envelope(Uuid::now_v7(), &json!({}))).await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
     sqlx::query("alter table github_catalog.star_watermarks rename to broken")
         .execute(database.database.pool())
         .await?;

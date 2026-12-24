@@ -67,12 +67,13 @@ async fn seed_events(
     let sync_command = json!({
         "command_id": Uuid::now_v7().to_string(),
         "command_type": "github.sync.requested.v1",
-        "requested_at": "2026-10-01T00:00:00Z",
-        "operation_id": Uuid::now_v7().to_string(),
+        "issued_at": "2026-10-01T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{}", Uuid::now_v7()),
+        "correlation_id": format!("operation:{}", Uuid::now_v7()),
         "tenant_id": owner.reference,
-        "correlation_id": "sched/github-sync/occurrence",
-        "idempotency_key": Uuid::now_v7().to_string(),
-        "payload": {},
+        "schema_version": 1,
+        "payload": {"mode": "full"},
     });
     let inbox = vec![
         insert_event(

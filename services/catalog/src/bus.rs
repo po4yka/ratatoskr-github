@@ -75,7 +75,7 @@ const SYNC_REQUESTS: DurableSpec = DurableSpec {
     stream: COMMANDS_STREAM,
     durable: "ratatoskr_github_sync_requests",
     filter: "cmd.github.sync.requested.v1",
-    ack_wait: Duration::from_secs(30),
+    ack_wait: Duration::from_secs(300),
 };
 
 /// A bus failure that stops the service. No variant carries an endpoint, a seed or content.

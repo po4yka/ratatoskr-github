@@ -4,15 +4,15 @@
 //! for the rate limit. So a delivery is only validated and queued here, in one transaction with its
 //! inbox row and its operation report, and [`crate::run_next_sync_command`] does the work later.
 
+use ratatoskr_event_envelope::{CommandEnvelope, CommandPayload as _};
+use ratatoskr_github_contracts::{GitHubSyncMode, GitHubSyncRequested};
+use ratatoskr_identifiers::OperationId;
 use ratatoskr_operation_contracts::OperationStatus;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
 use crate::envelopes::{EnvelopeBuildError, Report, enqueue_operation_report};
-
-/// The contract type of the command; Platform publishes it to `cmd.` plus this name.
-const SYNC_REQUESTED_TYPE: &str = "github.sync.requested.v1";
 
 /// What the delivery of one command changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,8 @@ struct Request {
     command_id: Uuid,
     operation_id: Uuid,
     owner_ref: String,
+    /// `None` when the payload is not the contract's.
+    mode: Option<&'static str>,
 }
 
 /// Validates one delivered command and queues it, or reports its operation as failed.
@@ -79,7 +81,7 @@ pub async fn accept_sync_command(
          on conflict (message_id) do nothing",
     )
     .bind(command.command_id)
-    .bind(SYNC_REQUESTED_TYPE)
+    .bind(GitHubSyncRequested::COMMAND_TYPE)
     .bind(&command.raw)
     .execute(&mut *transaction)
     .await
@@ -97,7 +99,7 @@ pub async fn accept_sync_command(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
-    let (accepted, report) = match (requested_mode(&command.raw), account_id) {
+    let (accepted, report) = match (command.mode, account_id) {
         (None, _) => (AcceptedSyncCommand::Refused, Report::CommandInvalid),
         (Some(_), None) => (AcceptedSyncCommand::Refused, Report::AccountNotConnected),
         (Some(mode), Some(account_id)) => {
@@ -133,49 +135,32 @@ pub async fn accept_sync_command(
     Ok(accepted)
 }
 
-fn parse(envelope: &[u8]) -> Result<Request, SyncCommandError> {
-    let raw: Value = serde_json::from_slice(envelope)
-        .map_err(|_| SyncCommandError::Invalid("the envelope is not valid JSON"))?;
-    if text(&raw, "command_type") != Some(SYNC_REQUESTED_TYPE) {
+fn parse(bytes: &[u8]) -> Result<Request, SyncCommandError> {
+    let envelope = CommandEnvelope::from_json(bytes)
+        .map_err(|_| SyncCommandError::Invalid("it is not a command envelope"))?;
+    if envelope.command_type.to_wire() != GitHubSyncRequested::COMMAND_TYPE {
         return Err(SyncCommandError::Invalid("command_type is not a sync"));
     }
-    let command_id =
-        uuid(&raw, "command_id").ok_or(SyncCommandError::Invalid("command_id is not a UUID"))?;
-    let operation_id = uuid(&raw, "operation_id")
-        .ok_or(SyncCommandError::Invalid("operation_id is not a UUID"))?;
-    let owner = text(&raw, "tenant_id")
-        .and_then(|tenant| tenant.strip_prefix("user:"))
-        .and_then(|user| Uuid::parse_str(user).ok())
-        .ok_or(SyncCommandError::Invalid("tenant_id is not user:<uuid>"))?;
+    let operation = OperationId::try_from(&envelope.aggregate_id)
+        .map_err(|_| SyncCommandError::Invalid("aggregate_id is not an operation"))?;
+    let tenant = envelope
+        .tenant_id
+        .ok_or(SyncCommandError::Invalid("tenant_id is missing"))?;
+    let raw = serde_json::from_slice(bytes)
+        .map_err(|_| SyncCommandError::Invalid("the envelope is not valid JSON"))?;
     Ok(Request {
         raw,
-        command_id,
-        operation_id,
-        owner_ref: format!("user:{owner}"),
+        command_id: envelope.command_id.0,
+        operation_id: operation.0,
+        owner_ref: tenant.to_string(),
+        // The contract refuses an unknown member and has no default mode. A schedule row is typed by
+        // hand, so a mistake in it is reported to the operation where the operator can see it.
+        mode: envelope
+            .payload_as::<GitHubSyncRequested>()
+            .ok()
+            .map(|command| match command.mode {
+                GitHubSyncMode::Incremental => "incremental",
+                GitHubSyncMode::Full => "full",
+            }),
     })
-}
-
-fn text<'a>(envelope: &'a Value, member: &str) -> Option<&'a str> {
-    envelope.get(member).and_then(Value::as_str)
-}
-
-fn uuid(envelope: &Value, member: &str) -> Option<Uuid> {
-    Uuid::parse_str(text(envelope, member)?).ok()
-}
-
-/// The scan mode, or `None` when the payload has another member or another value. A schedule row is
-/// typed by hand, so an unknown member is refused where the operator can see it.
-fn requested_mode(envelope: &Value) -> Option<&'static str> {
-    let payload = envelope.get("payload")?.as_object()?;
-    if payload.keys().any(|member| member != "mode") {
-        return None;
-    }
-    match payload.get("mode") {
-        None => Some("incremental"),
-        Some(mode) => match mode.as_str()? {
-            "incremental" => Some("incremental"),
-            "full" => Some("full"),
-            _ => None,
-        },
-    }
 }

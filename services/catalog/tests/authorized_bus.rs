@@ -111,15 +111,17 @@ async fn the_github_identity_relays_and_consumes_what_it_needs_and_is_refused_th
     // The sync durable delivers, and the report of its operation is acknowledged. The owner has no
     // account, so the command needs no GitHub.
     let command_id = Uuid::now_v7();
+    let operation_id = Uuid::now_v7();
     let command = serde_json::json!({
         "command_id": command_id,
         "command_type": "github.sync.requested.v1",
-        "requested_at": "2026-08-25T00:00:00Z",
-        "operation_id": Uuid::now_v7(),
+        "issued_at": "2026-08-25T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{operation_id}"),
+        "correlation_id": format!("operation:{operation_id}"),
         "tenant_id": OWNER,
-        "correlation_id": "0af7651916cd43dd8448eb211c80319c",
-        "idempotency_key": command_id,
-        "payload": {},
+        "schema_version": 1,
+        "payload": {"mode": "full"},
     });
     publish_acked(
         &context,

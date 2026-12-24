@@ -140,11 +140,12 @@ async fn publish_command(
     let envelope = json!({
         "command_id": command_id,
         "command_type": "github.sync.requested.v1",
-        "requested_at": "2026-08-25T00:00:00Z",
-        "operation_id": operation_id,
+        "issued_at": "2026-08-25T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{operation_id}"),
+        "correlation_id": format!("operation:{operation_id}"),
         "tenant_id": format!("user:{user}"),
-        "correlation_id": "0af7651916cd43dd8448eb211c80319c",
-        "idempotency_key": command_id,
+        "schema_version": 1,
         "payload": {"mode": "full"},
     });
     publish_acked(
