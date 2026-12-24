@@ -30,7 +30,7 @@ Errors use the shared error envelope:
 - The answer has the numeric id, the full name, the canonical URL, the description, the star count, the primary language, the account reference `github-account:<uuid>` and the available actions.
 - `star` is offered only when a connected account with a usable token may star: the classic scope `repo` or `public_repo`, or the permission `starring:write` as granted or unverified.
 - A repository whose name differs from the requested one (a rename) is reported as not found.
-- A preview writes nothing: no metadata, mode, policy or provider change.
+- A preview writes nothing: no metadata, mode, policy or provider change. The one exception is a token that GitHub refuses; see [account credentials](account-credential-reconnect.md#a-refused-token).
 
 ## Actions
 

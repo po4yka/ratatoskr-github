@@ -1766,6 +1766,7 @@ dependencies = [
  "ratatoskr-github-catalog",
  "ratatoskr-github-contracts",
  "ratatoskr-identifiers",
+ "ratatoskr-notification-contracts",
  "ratatoskr-operation-contracts",
  "reqwest",
  "rustls",
@@ -1839,6 +1840,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "ratatoskr-notification-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

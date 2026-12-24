@@ -192,6 +192,9 @@ pub enum ProviderError {
     /// The alias does not exist or is not visible.
     #[error("the repository was not found")]
     NotFound,
+    /// GitHub refused the token itself: it expired, was deleted or was never valid.
+    #[error("the token was refused")]
+    TokenRefused,
     /// The token lacks access to the repository.
     #[error("access to the repository was denied")]
     Unauthorized,
@@ -570,7 +573,8 @@ impl GithubApi for ReqwestGithubApi {
                 FetchOutcome::MovedPermanently { target }
             }
             reqwest::StatusCode::NOT_FOUND => return Err(ProviderError::NotFound),
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => {
                 return Err(ProviderError::Unauthorized);
             }
             status => {
@@ -682,7 +686,8 @@ impl GithubApi for ReqwestGithubApi {
                     response.json().await.map_err(ProviderError::Transport)?;
                 envelope
             }
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => {
                 return Err(ProviderError::Unauthorized);
             }
             status => {
@@ -765,7 +770,8 @@ impl ReqwestGithubApi {
                     })
                     .collect()
             }
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            reqwest::StatusCode::UNAUTHORIZED => return Err(ProviderError::TokenRefused),
+            reqwest::StatusCode::FORBIDDEN => {
                 return Err(ProviderError::Unauthorized);
             }
             status => {

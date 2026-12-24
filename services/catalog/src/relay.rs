@@ -22,9 +22,15 @@ use crate::bus::BusError;
 const REQUESTED_SUBJECT: &str = "evt.knowledge.repository_analysis.requested.v1";
 const APPLY_SUBJECT: &str = "cmd.vault.backup_policy.apply_requested.v1";
 const REPORTED_SUBJECT: &str = "evt.platform.operation.reported.v1";
+const NOTIFICATION_SUBJECT: &str = "evt.platform.notification.raised.v1";
 /// The closed list of subjects the relay publishes (S02 rule 2). An outbox subject outside it is a
 /// programming error: the relay stops with [`BusError::UnknownSubject`] and never skips the row.
-const RELAYED_SUBJECTS: [&str; 3] = [REQUESTED_SUBJECT, APPLY_SUBJECT, REPORTED_SUBJECT];
+const RELAYED_SUBJECTS: [&str; 4] = [
+    REQUESTED_SUBJECT,
+    APPLY_SUBJECT,
+    REPORTED_SUBJECT,
+    NOTIFICATION_SUBJECT,
+];
 
 const TICK: Duration = Duration::from_secs(1);
 const PUBACK_TIMEOUT: Duration = Duration::from_secs(5);

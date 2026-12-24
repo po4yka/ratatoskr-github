@@ -22,7 +22,8 @@ Tests: `services/catalog/tests/track_origination.rs`, `crates/catalog/tests/watc
 
 - An evaluation reads stored state, not the provider's answer. An evaluation that was lost is therefore repaired by the next observation, also when GitHub answers `304`.
 - When the current source revision differs from the checkpoint, the watch queues one request, and the checkpoint moves in the same transaction. A change of only the README counts.
-- A request is unique per watch, content digest and requested contract. The digest covers the owner, the repository, the analysed attributes and the README. Evaluating the same revision again creates nothing.
+- What makes a request new is a move of the checkpoint, not new content. When a repository goes from revision A to B and back to A, the watch queues three requests. Evaluating the current revision again creates nothing.
+- Each request has its own id and its own idempotency key. The id is a UUIDv7 of the moment of the evaluation. Knowledge takes the request with the latest id as the current state of the repository, and it answers a revision that it has analysed before with the stored analysis.
 
 Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watches.rs`.
 

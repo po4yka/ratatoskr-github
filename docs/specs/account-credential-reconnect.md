@@ -6,6 +6,16 @@ How a Ratatoskr user gets a GitHub account, how that account gets a new token, a
 
 An account is `connected`, `reauthorization_required` or `revoked`. Synchronization and provider writes are refused unless it is connected. A Ratatoskr user has one account.
 
+## A refused token
+
+- When GitHub answers `401` to a request with the token of a connected account, the account becomes `reauthorization_required`. This holds for a synchronization, a preview, an action, and a star or list write. A `403`, a limit or an outage changes nothing.
+- A refusal of a token that was replaced in the meantime changes nothing.
+- The same transaction queues `platform.notification.raised.v1` on `evt.platform.notification.raised.v1` for the owner, with the class `operation_failed`. The text names the GitHub login and the command to run: `reconnect-pat <account-uuid>`. It has no `operation_ref`.
+- No request uses the token afterwards, so there is one notification for each refused token. Another one needs a reconnect and a new refusal.
+- A preview that finds the refusal answers 503. The next one is anonymous.
+
+Tests: `crates/catalog/tests/reauthorization.rs`, `services/catalog/tests/refused_token.rs`.
+
 ## Connecting
 
 - `connect-pat <user-uuid>` reads a personal access token from standard input and creates the account of that Ratatoskr user as `connected`. The token is meant to be a fine-grained one.

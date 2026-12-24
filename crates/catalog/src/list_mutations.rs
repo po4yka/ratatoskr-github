@@ -6,7 +6,7 @@ use crate::database::{Database, PersistenceError};
 use crate::mutation_trail::{AuditOutcome, failed_outcome, insert_audit_row};
 use crate::mutations::{
     MutationError, MutationKind, MutationOutcome, MutationRuntime, NodeResolution, RepositoryRef,
-    finish_with_replay_guard, resolve_node,
+    finish_with_replay_guard, provider_failure, resolve_node,
 };
 use crate::provider_mutations::MutationApi;
 use crate::user_repositories::enter_account_repositories_in_tx;
@@ -88,15 +88,7 @@ pub(crate) async fn execute_list_membership<G: MutationApi>(
         .set_repository_lists(runtime.secret, &node, &desired)
         .await;
     if let Err(error) = write {
-        return failed_outcome(
-            runtime.database,
-            runtime.context,
-            kind.as_str(),
-            repository.provider_repository_id,
-            &idempotency_key,
-            error.to_string(),
-        )
-        .await;
+        return provider_failure(runtime, kind, &repository, &idempotency_key, &error).await;
     }
 
     let mut transaction = runtime

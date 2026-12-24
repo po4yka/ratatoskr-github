@@ -220,7 +220,7 @@ async fn a_failed_run_stores_a_code_and_the_name_of_the_list() -> TestResult {
         .await?
         .ok_or("the account exists")?;
     let full = account.syncs.full.ok_or("a full run ended")?;
-    assert_eq!(full.failure_code.as_deref(), Some("access_refused"));
+    assert_eq!(full.failure_code.as_deref(), Some("token_refused"));
     let lists = account.syncs.star_lists.ok_or("a list run ended")?;
     assert_eq!(lists.failure_code.as_deref(), Some("list_too_large"));
     assert_eq!(lists.failed_list_name.as_deref(), Some("Everything"));

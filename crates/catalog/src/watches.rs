@@ -334,14 +334,12 @@ pub async fn evaluate_metadata_watches(
         )?;
         let payload = serde_json::to_value(&request).map_err(WatchError::Serialization)?;
         let due = next_not_before.max(now);
-        let inserted: Option<Uuid> = sqlx::query_scalar(
+        sqlx::query(
             "insert into github_catalog.repository_analysis_requests
                  (request_id, watch_id, owner_ref, repository_id, github_repository_numeric_id,
                   source_revision, repository_attributes, request_payload, attributes_digest_hex,
                   idempotency_digest_hex, requested_contract, not_before)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'repository_analysis', $11)
-             on conflict (watch_id, idempotency_digest_hex, requested_contract) do nothing
-             returning request_id",
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'repository_analysis', $11)",
         )
         .bind(
             request
@@ -363,7 +361,7 @@ pub async fn evaluate_metadata_watches(
         .bind(request.source_revision.attributes_digest.hex.as_str())
         .bind(request.idempotency_key.hex.as_str())
         .bind(due)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(PersistenceError::Query)?;
         sqlx::query(
@@ -375,21 +373,17 @@ pub async fn evaluate_metadata_watches(
         .execute(&mut *tx)
         .await
         .map_err(PersistenceError::Query)?;
-        if inserted.is_some() {
-            queued = queued.saturating_add(1);
-            next_not_before = due + DISPATCH_SPACING;
-        }
+        queued = queued.saturating_add(1);
+        next_not_before = due + DISPATCH_SPACING;
     }
-    if queued > 0 {
-        sqlx::query(
-            "update github_catalog.repository_analysis_dispatch_cursor
-             set next_not_before = $1 where scope = 'repository_analysis'",
-        )
-        .bind(next_not_before)
-        .execute(&mut *tx)
-        .await
-        .map_err(PersistenceError::Query)?;
-    }
+    sqlx::query(
+        "update github_catalog.repository_analysis_dispatch_cursor
+         set next_not_before = $1 where scope = 'repository_analysis'",
+    )
+    .bind(next_not_before)
+    .execute(&mut *tx)
+    .await
+    .map_err(PersistenceError::Query)?;
     tx.commit().await.map_err(PersistenceError::Query)?;
     Ok(WatchEvaluation::Queued { requests: queued })
 }
@@ -589,7 +583,12 @@ fn analysis_request(
     source_revision: RepositoryAnalysisRevision,
     repository_attributes: RepositoryAnalysisAttributes,
 ) -> Result<RepositoryAnalysisRequested, WatchError> {
+    let request_id = RepositoryAnalysisRequestId::parse(&Uuid::now_v7().to_string())
+        .map_err(|_| WatchError::InvalidStoredIdentity)?;
+    // The id is part of the key, because a repository can return to an earlier revision. Knowledge
+    // takes the newest request as the current state and refuses one key for two requests.
     let idempotency_key = digest_value(&serde_json::json!({
+        "request_id": request_id,
         "owner": owner,
         "repository_id": repository_id,
         "github_repository_numeric_id": github_repository_numeric_id,
@@ -597,8 +596,6 @@ fn analysis_request(
         "repository_attributes": repository_attributes,
         "requested_contract": REQUESTED_CONTRACT,
     }))?;
-    let request_id = RepositoryAnalysisRequestId::parse(&Uuid::now_v7().to_string())
-        .map_err(|_| WatchError::InvalidStoredIdentity)?;
     Ok(RepositoryAnalysisRequested {
         owner,
         repository_id,

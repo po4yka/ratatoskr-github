@@ -11,14 +11,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope};
 use ratatoskr_github_catalog::provider::{
-    FetchOutcome, FreshRepository, GithubApi, OwnerName, ReqwestGithubApi,
+    FetchOutcome, FreshRepository, GithubApi, OwnerName, ProviderError, ReqwestGithubApi,
 };
 use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
 use ratatoskr_github_catalog::{
     AliasKind, AppliedOutcome, CredentialKey, Database, MutationContext, MutationError,
     MutationRequest, MutationSource, MutationStatus, ObserveError, ProviderAccess, RefusalReason,
     RepositoryRef, TrackOutcome, allows_star_write, execute_mutation, load_active_pat,
-    record_alias, record_fresh_repository, track_repository, upsert_repository,
+    note_refused_token, record_alias, record_fresh_repository, track_repository, upsert_repository,
 };
 use ratatoskr_github_contracts::{
     GitHubAccountRef, GitHubRepositoryNumericId, GitHubRepositoryUrl, RepositoryActionCapability,
@@ -129,6 +129,7 @@ async fn preview(
     let Json(request) = payload.map_err(|_| ApiFault::InvalidRequest)?;
     let (owner, name) = repository_parts(&request.repository_url)?;
     let account = eligible_account(&state, user_id).await?;
+    let used_since = OffsetDateTime::now_utc();
     let credential = match (&account, &state.credential_key) {
         (Some(account), Some(key)) => load_active_pat(&state.database, account.account_id, key)
             .await
@@ -153,8 +154,17 @@ async fn preview(
             name,
             None,
         )
-        .await
-        .map_err(|error| ApiFault::from_provider(&error))?;
+        .await;
+    if let Err(error) = &reply {
+        note_failure(
+            &state,
+            credential.as_ref().and(account.as_ref()),
+            used_since,
+            error,
+        )
+        .await;
+    }
+    let reply = reply.map_err(|error| ApiFault::from_provider(&error))?;
     state.ledger.observe(&token_ref, &reply.rate_limit);
     let FetchOutcome::Fresh(fresh) = reply.outcome else {
         return Err(ApiFault::ProviderUnavailable);
@@ -438,12 +448,30 @@ struct FetchedMetadata {
     credential: Option<SecretString>,
 }
 
+/// Disconnects the account whose token a request carried when GitHub refused that token. The answer of the request does not depend
+/// on it, and the next use of the token finds the same refusal.
+async fn note_failure(
+    state: &RepositoryApiState,
+    account: Option<&EligibleAccount>,
+    used_since: OffsetDateTime,
+    error: &ProviderError,
+) {
+    let Some(account) = account else { return };
+    if note_refused_token(&state.database, account.account_id, used_since, error)
+        .await
+        .is_err()
+    {
+        tracing::warn!("the state of an account could not be stored");
+    }
+}
+
 async fn fetch_action_metadata(
     state: &RepositoryApiState,
     user_id: Uuid,
     request: &RepositoryActionRequest,
 ) -> Result<Result<FetchedMetadata, RepositoryActionResult>, ApiFault> {
     let account = eligible_account(state, user_id).await?;
+    let used_since = OffsetDateTime::now_utc();
     let credential = match (&account, &state.credential_key) {
         (Some(account), Some(key)) => load_active_pat(&state.database, account.account_id, key)
             .await
@@ -458,7 +486,7 @@ async fn fetch_action_metadata(
         return Ok(Err(metadata_provider_failure(request.mode)));
     }
     let (owner, name) = repository_parts(&request.target.canonical_url)?;
-    let Ok(reply) = state
+    let reply = state
         .provider
         .fetch_repository(
             credential
@@ -468,9 +496,19 @@ async fn fetch_action_metadata(
             name,
             None,
         )
-        .await
-    else {
-        return Ok(Err(metadata_provider_failure(request.mode)));
+        .await;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(error) => {
+            note_failure(
+                state,
+                credential.as_ref().and(account.as_ref()),
+                used_since,
+                &error,
+            )
+            .await;
+            return Ok(Err(metadata_provider_failure(request.mode)));
+        }
     };
     state.ledger.observe(&token_ref, &reply.rate_limit);
     let FetchOutcome::Fresh(fresh) = reply.outcome else {
@@ -728,10 +766,9 @@ pub(crate) enum ApiFault {
 }
 
 impl ApiFault {
-    fn from_provider(error: &ratatoskr_github_catalog::provider::ProviderError) -> Self {
+    fn from_provider(error: &ProviderError) -> Self {
         match error {
-            ratatoskr_github_catalog::provider::ProviderError::NotFound
-            | ratatoskr_github_catalog::provider::ProviderError::Unauthorized => Self::NotFound,
+            ProviderError::NotFound | ProviderError::Unauthorized => Self::NotFound,
             _ => Self::ProviderUnavailable,
         }
     }

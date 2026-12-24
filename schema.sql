@@ -211,7 +211,7 @@ create table if not exists github_catalog.sync_runs (
     constraint sync_runs_failure_code_needs_failed_status
         check ((status = 'failed') = (failure_code is not null)),
     constraint sync_runs_failure_code_check check (failure_code in (
-        'access_refused', 'provider_unavailable', 'ordering_gap', 'list_too_large'
+        'token_refused', 'access_refused', 'provider_unavailable', 'ordering_gap', 'list_too_large'
     )),
     constraint sync_runs_failed_list_needs_its_code
         check ((failed_list_name is null) or (failure_code = 'list_too_large'))
@@ -603,7 +603,8 @@ create table if not exists github_catalog.outbox_events (
         'github.backup_policy.changed.v1',
         'evt.knowledge.repository_analysis.requested.v1',
         'cmd.vault.backup_policy.apply_requested.v1',
-        'evt.platform.operation.reported.v1'
+        'evt.platform.operation.reported.v1',
+        'evt.platform.notification.raised.v1'
     )),
     constraint outbox_payload_is_object check (jsonb_typeof(payload) = 'object'),
     constraint outbox_attempt_count_check check (attempt_count >= 0),

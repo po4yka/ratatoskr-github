@@ -21,7 +21,7 @@ How a command from Platform's scheduler starts a synchronization, and what the P
 
 - One worker runs one command at a time, the oldest first. It looks for a due command every second. The service must not run twice against one database.
 - The star scan of the requested mode runs first. When an incremental scan finds an ordering gap, a full snapshot runs in the same command.
-- A star-list snapshot follows, also when the star scan failed. Neither result changes the other.
+- A star-list snapshot follows, also when the star scan failed. Neither result changes the other. Only a [refused token](account-credential-reconnect.md#a-refused-token) in the star scan ends the command, because the lists need the same token.
 - When the rate limit is exhausted, the command waits until the reset and then continues at the next page. A star scan that ended is not repeated.
 - A restart continues the command. The scans resume from their checkpoints.
 - A failure inside the service, such as a failed query, is retried after 30, 60, 120 and 240 seconds. The fifth one ends the command.
@@ -45,12 +45,14 @@ Each report is `platform.operation.reported.v1` on `evt.platform.operation.repor
 | Only the star lists completed | `partially_succeeded` | warning `github.sync.stars_failed` | yes |
 | Only the stars completed | `partially_succeeded` | warning `github.sync.star_lists_failed` | yes |
 | GitHub completed neither | `failed` | `github.sync.provider_failed` | yes |
-| The account has no usable token | `failed` | `github.sync.credential_unavailable` | no |
+| GitHub refused the token, or the account waits for a new one | `failed` | `github.sync.reauthorization_required` | no |
+| The account has no usable token for another reason | `failed` | `github.sync.credential_unavailable` | no |
 | Five internal failures | `failed` | `github.sync.internal_error` | yes |
 | The user has no connected account | `failed` | `github.sync.account_not_connected` | no |
 | The payload is not supported | `failed` | `github.sync.command_invalid` | no |
 
 - "Retryable" is the `retryable` member of the error. A warning has no such member; there the column says that a new command can succeed.
+- An account that waits for a new token refuses each later command with `github.sync.reauthorization_required` and no request to GitHub. The owner has already been told by the notification of the refusal.
 - A token that cannot read the star lists gives `github.sync.star_lists_failed` on every command.
 - A report has no percentage, because GitHub does not say how many pages remain.
 

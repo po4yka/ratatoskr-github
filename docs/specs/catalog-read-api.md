@@ -55,7 +55,8 @@ A list has its id, its name, the number of its repositories and `first_observed_
 
 | Code | Meaning |
 |---|---|
-| `access_refused` | GitHub refused the token or a permission is missing |
+| `token_refused` | GitHub refused the token (`401`). The account then needs a new one |
+| `access_refused` | GitHub refused the access (`403`), or a permission is missing |
 | `provider_unavailable` | another failure of the request to GitHub |
 | `ordering_gap` | the listing was not in the order that an incremental scan needs |
 | `list_too_large` | a star list has more items than one page; `failed_list_name` names it |

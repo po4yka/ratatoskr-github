@@ -28,6 +28,7 @@ use bus_support::{
 };
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000971";
+const NOTIFICATION_SUBJECT: &str = "evt.platform.notification.raised.v1";
 const KNOWLEDGE_DURABLE: &str = "ratatoskr_knowledge_repository_requests";
 
 #[tokio::test]
@@ -138,6 +139,8 @@ async fn the_github_identity_relays_and_consumes_what_it_needs_and_is_refused_th
     })
     .await?;
 
+    assert_notification_is_relayed(&database, &events).await?;
+
     stop.send(true)?;
     task.await??;
     database.cleanup().await?;
@@ -199,6 +202,30 @@ async fn the_service_completes_jetstream_requests_under_its_inbox_prefix() -> Te
     stop.send(true)?;
     task.await??;
     database.cleanup().await?;
+    Ok(())
+}
+
+/// The broker lets the relay publish a notification for the owner.
+async fn assert_notification_is_relayed(
+    database: &TestDatabase,
+    events: &jetstream::stream::Stream,
+) -> TestResult {
+    let message_id = Uuid::now_v7();
+    sqlx::query(
+        "insert into github_catalog.outbox_events (message_id, subject, payload)
+         values ($1, $2, '{}'::jsonb)",
+    )
+    .bind(message_id)
+    .bind(NOTIFICATION_SUBJECT)
+    .execute(database.database.pool())
+    .await?;
+    eventually("the notification to reach the stream", || async {
+        Ok(events
+            .get_last_raw_message_by_subject(NOTIFICATION_SUBJECT)
+            .await
+            .ok())
+    })
+    .await?;
     Ok(())
 }
 

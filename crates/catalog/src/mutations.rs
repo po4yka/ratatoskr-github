@@ -9,6 +9,7 @@
 //! every attempt in one append-only audit trail keyed by idempotency keys so
 //! retries converge on one end state and exactly one successful audit record.
 
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
@@ -19,6 +20,7 @@ use crate::mutation_trail::{
 use crate::provider::{ProviderError, TokenPermission, allows_star_write};
 use crate::provider_mutations::MutationApi;
 use crate::rate_limit::{RateLimitLedger, TokenRef};
+use crate::reauthorization::note_refused_token;
 use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// The calling product flow that owns the confirmation UX.
@@ -268,6 +270,8 @@ pub(crate) struct MutationRuntime<'a, G: MutationApi> {
     pub(crate) token: &'a TokenRef,
     pub(crate) secret: Option<&'a str>,
     pub(crate) context: &'a MutationContext,
+    /// A time at which `secret` was the stored token.
+    pub(crate) started_at: OffsetDateTime,
 }
 
 /// Executes one authorized mutation attempt and reports its truthful outcome.
@@ -296,6 +300,7 @@ pub async fn execute_mutation<G: MutationApi>(
         token,
         secret,
         context,
+        started_at: OffsetDateTime::now_utc(),
     };
     let idempotency_key = request.idempotency_key().to_owned();
 
@@ -495,13 +500,12 @@ async fn execute_star_write<G: MutationApi>(
             if matches!(error, ProviderError::PermissionMissing) {
                 record_missing_star_write(runtime.database, runtime.context.account_id).await?;
             }
-            return failed_outcome(
-                runtime.database,
-                runtime.context,
-                direction.kind().as_str(),
-                repository.provider_repository_id,
+            return provider_failure(
+                runtime,
+                direction.kind(),
+                &repository,
                 &idempotency_key,
-                error.to_string(),
+                &error,
             )
             .await;
         }
@@ -636,7 +640,7 @@ async fn apply_star_projection(
             enter_account_repositories_in_tx(
                 transaction,
                 account_id,
-                &[(repository_id, time::OffsetDateTime::now_utc())],
+                &[(repository_id, OffsetDateTime::now_utc())],
             )
             .await?;
             sqlx::query(
@@ -720,17 +724,35 @@ pub(crate) async fn resolve_node<G: MutationApi>(
             Ok(NodeResolution::Resolved(reply.node_id))
         }
         Err(error) => Ok(NodeResolution::Failed(
-            failed_outcome(
-                runtime.database,
-                runtime.context,
-                kind.as_str(),
-                repository.provider_repository_id,
-                idempotency_key,
-                error.to_string(),
-            )
-            .await?,
+            provider_failure(runtime, kind, repository, idempotency_key, &error).await?,
         )),
     }
+}
+
+/// Audits a failure of GitHub. A refused token also disconnects the account.
+pub(crate) async fn provider_failure<G: MutationApi>(
+    runtime: &MutationRuntime<'_, G>,
+    kind: MutationKind,
+    repository: &RepositoryRef,
+    idempotency_key: &str,
+    error: &ProviderError,
+) -> Result<MutationOutcome, MutationError> {
+    note_refused_token(
+        runtime.database,
+        runtime.context.account_id,
+        runtime.started_at,
+        error,
+    )
+    .await?;
+    failed_outcome(
+        runtime.database,
+        runtime.context,
+        kind.as_str(),
+        repository.provider_repository_id,
+        idempotency_key,
+        error.to_string(),
+    )
+    .await
 }
 
 /// The direction of one list-membership change.
