@@ -14,6 +14,8 @@ use crate::database::Database;
 use crate::identity::{AliasKind, apply_alias_observation, upsert_repository};
 use crate::provider::{GithubApi, UserListsPage};
 use crate::rate_limit::{AcquireError, RateLimitLedger, TokenRef};
+use crate::snapshot::{RunFailure, fail_run};
+use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// What one star-list snapshot attempt established.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +111,7 @@ where
         let reply = match gateway.list_user_lists(None, cursor.as_deref()).await {
             Ok(reply) => reply,
             Err(error) => {
-                crate::snapshot::fail_run(database, run_id, &error.to_string()).await?;
+                fail_run(database, run_id, &RunFailure::provider(&error)).await?;
                 return Ok(StarListSnapshotOutcome::Failed { run_id });
             }
         };
@@ -118,15 +120,15 @@ where
         // enumeration incomplete; incomplete enumerations never become
         // authority, so the run dies before anything from it is staged.
         if let Some(truncated) = reply.page.lists.iter().find(|list| list.items_truncated) {
-            crate::snapshot::fail_run(
-                database,
-                run_id,
-                &format!(
+            let failure = RunFailure {
+                reason: format!(
                     "truncated list membership: list {} holds more items than one page carries",
                     truncated.provider_list_id
                 ),
-            )
-            .await?;
+                code: "list_too_large",
+                list_name: Some(&truncated.name),
+            };
+            fail_run(database, run_id, &failure).await?;
             return Ok(StarListSnapshotOutcome::Failed { run_id });
         }
         record_page(database, run_id, &reply.page).await?;
@@ -336,6 +338,7 @@ async fn apply_list_authority_and_complete(
     upsert_lists_from_staging(&mut transaction, run_id, account_id).await?;
     let additions = count_member_additions(&mut transaction, run_id, account_id).await?;
     record_membership_observations(&mut transaction, run_id).await?;
+    enter_listed_repositories(&mut transaction, run_id, account_id).await?;
     promote_seen_pairs(&mut transaction, run_id, account_id).await?;
     let removals = demote_absent_pairs(&mut transaction, run_id, account_id).await?;
     tombstone_absent_lists(&mut transaction, run_id, account_id).await?;
@@ -449,6 +452,27 @@ async fn record_membership_observations(
     .await
     .map_err(crate::database::PersistenceError::Query)?;
     Ok(())
+}
+
+/// Gives every listed repository its place in the user's catalog, before the promotion makes it
+/// visible. GitHub gives no time for a membership, so the time is that of the observation.
+async fn enter_listed_repositories(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+    account_id: Uuid,
+) -> Result<(), crate::database::PersistenceError> {
+    let listed: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+        "select distinct r.repository_id, now()
+         from github_catalog.list_snapshot_items si
+         join github_catalog.repositories r
+             on r.provider_repository_id = si.provider_repository_id
+         where si.sync_run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(crate::database::PersistenceError::Query)?;
+    enter_account_repositories_in_tx(transaction, account_id, &listed).await
 }
 
 /// The authority swap itself: seen pairs become members, clearing stale

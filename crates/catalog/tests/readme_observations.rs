@@ -73,6 +73,7 @@ async fn an_equal_source_revision_converges_and_queues_no_request()
         description: Some("A synthetic widget".to_owned()),
         language: Some("Rust".to_owned()),
         stargazers: 42,
+        forks: None,
         topics: vec!["widgets".to_owned()],
         default_branch: Some("main".to_owned()),
         pushed_at: Some("2026-08-01T10:00:00Z".to_owned()),

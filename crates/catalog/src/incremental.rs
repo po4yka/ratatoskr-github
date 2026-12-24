@@ -15,9 +15,11 @@ use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
 use crate::identity::{AliasKind, IdentityError, apply_alias_observation, upsert_repository};
-use crate::provider::{GithubApi, StarredItem};
+use crate::profiles::record_profile_in_tx;
+use crate::provider::{GithubApi, ProviderRepositoryBody, StarredItem};
 use crate::rate_limit::{AcquireError, RateLimitLedger, TokenRef};
-use crate::snapshot::fail_run;
+use crate::snapshot::{RunFailure, fail_run};
+use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// Recorded when the provider ordering can no longer prove what the scan
 /// covered. The specific break travels alongside it in the failure reason.
@@ -123,7 +125,7 @@ where
         let reply = match gateway.list_starred_newest_first(None, page).await {
             Ok(reply) => reply,
             Err(error) => {
-                fail_run(database, run_id, &error.to_string()).await?;
+                fail_run(database, run_id, &RunFailure::provider(&error)).await?;
                 return Ok(IncrementalScanOutcome::Failed { run_id });
             }
         };
@@ -134,7 +136,12 @@ where
         let parsed = match order_proof(&reply.page.items, oldest_seen) {
             Ok(parsed) => parsed,
             Err(reason_detail) => {
-                fail_run(database, run_id, &format!("{GAP_REASON}: {reason_detail}")).await?;
+                let failure = RunFailure {
+                    reason: format!("{GAP_REASON}: {reason_detail}"),
+                    code: "ordering_gap",
+                    list_name: None,
+                };
+                fail_run(database, run_id, &failure).await?;
                 return Ok(IncrementalScanOutcome::GapDetected { run_id });
             }
         };
@@ -312,6 +319,7 @@ async fn ingest_window(
             account_id,
             identity.repository_id,
             *seen_at,
+            &item.repo,
         )
         .await?;
     }
@@ -327,12 +335,16 @@ async fn record_ingest(
     account_id: Uuid,
     repository_id: Uuid,
     seen_at: OffsetDateTime,
+    body: &ProviderRepositoryBody,
 ) -> Result<(), PersistenceError> {
     let mut transaction = database
         .pool()
         .begin()
         .await
         .map_err(PersistenceError::Query)?;
+    record_profile_in_tx(&mut transaction, body).await?;
+    enter_account_repositories_in_tx(&mut transaction, account_id, &[(repository_id, seen_at)])
+        .await?;
     sqlx::query(
         "insert into github_catalog.star_observations
              (observation_id, account_id, repository_id, starred,

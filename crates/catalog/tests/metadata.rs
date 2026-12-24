@@ -18,6 +18,7 @@ fn body(provider_repository_id: i64, full_name: &str, stargazers: i64) -> Provid
         description: Some(format!("A synthetic widget with {stargazers} stars")),
         language: Some("Rust".to_owned()),
         stargazers,
+        forks: None,
         topics: vec!["widgets".to_owned()],
         default_branch: Some("main".to_owned()),
         pushed_at: Some("2026-08-01T10:00:00Z".to_owned()),

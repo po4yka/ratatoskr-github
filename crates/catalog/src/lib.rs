@@ -24,13 +24,16 @@ mod modes;
 mod mutation_trail;
 mod mutations;
 mod observe;
+mod profiles;
 pub mod provider;
 mod provider_mutations;
 pub mod rate_limit;
+pub mod reads;
 mod snapshot;
 mod star_lists;
 mod sync_queue;
 mod telemetry;
+mod user_repositories;
 mod watches;
 
 #[cfg(feature = "test-support")]

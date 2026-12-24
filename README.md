@@ -75,6 +75,8 @@ repository_aliases (live/superseded/released status, redirect history)
 repository_metadata
 repository_metadata_revisions
 repository_readme_blobs
+repository_profiles
+user_repositories
 sync_runs
 sync_checkpoints
 snapshot_items
@@ -368,14 +370,14 @@ All consumers are idempotent under at-least-once delivery. Commands that can mut
 
 The public client reaches this service through `ratatoskr-platform`. Planned use cases include:
 
-- connect, inspect, and disconnect a GitHub account;
-- list and filter catalog repositories;
-- inspect repository details and analysis status;
+- connect and disconnect a GitHub account;
 - add a repository in `metadata`, `track`, or `star` mode;
 - manage native star lists where authorized;
 - configure watch and backup policies;
 - trigger a manual sync;
-- inspect sync, rate-limit, and reauthorization status.
+- inspect rate-limit status.
+
+A user can already read their repositories, star lists and account with the state of its synchronization: [Catalog read API](docs/specs/catalog-read-api.md).
 
 Internal provider details are not exposed as stable public contracts.
 
@@ -423,6 +425,6 @@ The `ratatoskr-workspace` repository pins this repository as the `repos/github` 
 
 ## Project status
 
-Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`, and four supervised consumers read the Knowledge and Vault results and Platform's sync commands under this service's own NATS identity and inbox prefix. Account erasure is implemented as a library operation with tests. It deletes the stored token and reports that the token stays valid at GitHub until its owner deletes it.
+Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, the read routes for repositories, star lists and the account, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`, and four supervised consumers read the Knowledge and Vault results and Platform's sync commands under this service's own NATS identity and inbox prefix. Account erasure is implemented as a library operation with tests. It deletes the stored token and reports that the token stays valid at GitHub until its owner deletes it.
 
 Not implemented: the NATS transport of account erasure and an internet-facing API. Sections above that describe those parts are planned architecture, not behavior.

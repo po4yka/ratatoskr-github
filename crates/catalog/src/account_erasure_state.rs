@@ -27,6 +27,7 @@ pub(crate) const OWNER_REFERENCES: &[&str] = &[
     "mutation_audit",
     "reconciliation_repairs",
     "repository_watches",
+    "user_repositories",
     "repository_analysis_requests",
     "repository_analysis_links",
 ];
@@ -36,6 +37,7 @@ pub(crate) const CATALOG_CHILDREN: &[&str] = &[
     "repository_aliases",
     "repository_metadata",
     "repository_metadata_revisions",
+    "repository_profiles",
     "backup_policies",
 ];
 
@@ -105,6 +107,7 @@ async fn capture_candidates(
         format!("select repository_id from github_catalog.mutation_audit where account_id in ({OWNER_ACCOUNTS})"),
         format!("select repository_id from github_catalog.reconciliation_repairs where sync_run_id in ({OWNER_SYNC_RUNS})"),
         "select repository_id from github_catalog.repository_watches where owner_ref = $1".to_owned(),
+        "select repository_id from github_catalog.user_repositories where owner_ref = $1".to_owned(),
         "select repository_id from github_catalog.repository_analysis_requests where owner_ref = $1".to_owned(),
         "select repository_id from github_catalog.repository_analysis_links where owner_ref = $1".to_owned(),
         "select repository.repository_id from github_catalog.repositories repository \
@@ -172,6 +175,7 @@ async fn delete_owner_rows(
         "delete from github_catalog.repository_analysis_links where owner_ref = $1".to_owned(),
         "delete from github_catalog.repository_analysis_requests where owner_ref = $1".to_owned(),
         "delete from github_catalog.repository_watches where owner_ref = $1".to_owned(),
+        "delete from github_catalog.user_repositories where owner_ref = $1".to_owned(),
         format!("delete from github_catalog.mutation_audit where account_id in ({OWNER_ACCOUNTS})"),
         format!(
             "delete from github_catalog.star_list_membership_observations where list_id in ({OWNER_LISTS})"

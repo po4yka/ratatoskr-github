@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use ratatoskr_github_catalog::test_support::{TestDatabase, erasure_table_classification};
+use ratatoskr_github_catalog::test_support::{
+    TestDatabase, enter_user_repository, erasure_table_classification,
+};
 use ratatoskr_github_contracts::{
     AnalysisFailureCode, RepositoryAnalysisCompleted, RepositoryAnalysisFailed,
 };
@@ -194,6 +196,41 @@ async fn erasure_removes_every_owner_keyed_row_of_the_real_shapes() -> TestResul
         .await?,
         1
     );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn erasure_takes_the_place_of_a_repository_from_the_erased_user_only() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let erased = owner(&database).await?;
+    let kept = owner(&database).await?;
+    let own = repository(&database, 1).await?;
+    let shared = repository(&database, 2).await?;
+    let now = time::OffsetDateTime::now_utc();
+    for (owner, repository_id) in [(&erased, own), (&erased, shared), (&kept, shared)] {
+        enter_user_repository(&database.database, &owner.reference, repository_id, now).await?;
+    }
+    sqlx::query(
+        "insert into github_catalog.repository_profiles
+             (repository_id, stargazers_count, fetched_at)
+         select repository_id, 1, now() from github_catalog.repositories",
+    )
+    .execute(database.database.pool())
+    .await?;
+
+    erase(&database, &erased).await?;
+
+    let left: Vec<(String, Uuid)> =
+        sqlx::query_as("select owner_ref, repository_id from github_catalog.user_repositories")
+            .fetch_all(database.database.pool())
+            .await?;
+    assert_eq!(left, [(kept.reference.clone(), shared)]);
+    let profiles: Vec<Uuid> =
+        sqlx::query_scalar("select repository_id from github_catalog.repository_profiles")
+            .fetch_all(database.database.pool())
+            .await?;
+    assert_eq!(profiles, [shared]);
     database.cleanup().await?;
     Ok(())
 }

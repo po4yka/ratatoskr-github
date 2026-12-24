@@ -15,7 +15,7 @@ repository = "https://github.com/po4yka/ratatoskr-github"
 [workspace.dependencies]
 ratatoskr-github-catalog = { version = "=0.1.0", path = "crates/catalog" }
 
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 aes-gcm = "0.11.1"
 async-nats = { version = "0.53.0", default-features = false, features = ["aws-lc-rs", "jetstream", "nkeys"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }

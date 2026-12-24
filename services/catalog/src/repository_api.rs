@@ -35,6 +35,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::readme_blobs;
+use crate::reads;
 use crate::repository_action_attempts::{ActionClaim, claim_action, complete_action};
 
 const USER_HEADER: &str = "x-ratatoskr-user-id";
@@ -87,7 +88,8 @@ pub fn domain_router(state: RepositoryApiState) -> Router {
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/gh/repositories/preview", post(preview))
         .route("/v1/gh/repositories/actions", post(action))
-        .with_state(state);
+        .with_state(state.clone())
+        .merge(reads::router(state.database));
     let router = match readme_blobs {
         Some(readme_blobs) => router.merge(readme_blobs),
         None => router,
@@ -688,7 +690,7 @@ fn map_preview(
     })
 }
 
-fn authenticated_user(headers: &HeaderMap) -> Result<Uuid, ApiFault> {
+pub(crate) fn authenticated_user(headers: &HeaderMap) -> Result<Uuid, ApiFault> {
     headers
         .get(USER_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -713,10 +715,12 @@ async fn no_store(request: axum::extract::Request, next: Next) -> Response {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ApiFault {
+pub(crate) enum ApiFault {
     Unauthenticated,
     InvalidRequest,
     NotFound,
+    AccountNotFound,
+    ListNotFound,
     RateLimited,
     ProviderUnavailable,
     Persistence,
@@ -736,7 +740,7 @@ impl ApiFault {
         match self {
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
-            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::NotFound | Self::AccountNotFound | Self::ListNotFound => StatusCode::NOT_FOUND,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::ProviderUnavailable | Self::Persistence => StatusCode::SERVICE_UNAVAILABLE,
             Self::IdempotencyConflict => StatusCode::CONFLICT,
@@ -758,6 +762,16 @@ impl ApiFault {
             Self::NotFound => (
                 "github.repository.not_found",
                 "The repository is unavailable.",
+                false,
+            ),
+            Self::AccountNotFound => (
+                "github.account.not_found",
+                "No GitHub account is connected.",
+                false,
+            ),
+            Self::ListNotFound => (
+                "github.list.not_found",
+                "The star list is unavailable.",
                 false,
             ),
             Self::RateLimited => (

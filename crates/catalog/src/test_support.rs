@@ -57,6 +57,32 @@ pub async fn record_body(
     .await
 }
 
+/// Gives a repository its place in the catalog of `owner_ref`, for tests that then write the star or
+/// the membership themselves.
+///
+/// # Errors
+///
+/// Returns [`PersistenceError`] when the database refuses the write.
+pub async fn enter_user_repository(
+    database: &Database,
+    owner_ref: &str,
+    repository_id: Uuid,
+    added_at: time::OffsetDateTime,
+) -> Result<(), PersistenceError> {
+    let mut transaction = database
+        .pool()
+        .begin()
+        .await
+        .map_err(PersistenceError::Query)?;
+    crate::user_repositories::enter_owner_repositories_in_tx(
+        &mut transaction,
+        owner_ref,
+        &[(repository_id, added_at)],
+    )
+    .await?;
+    transaction.commit().await.map_err(PersistenceError::Query)
+}
+
 /// An isolated disposable catalog database.
 #[derive(Debug)]
 pub struct TestDatabase {
