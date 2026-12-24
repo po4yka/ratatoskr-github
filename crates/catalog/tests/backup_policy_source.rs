@@ -461,6 +461,44 @@ async fn every_scan_that_ends_leads_to_a_publication_and_an_equal_one_to_no_vers
     Ok(())
 }
 
+#[tokio::test]
+async fn only_the_newest_documents_and_the_applied_one_stay() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let repository_id = repository(&database, 970_035).await?;
+    // Vault took version 2, and refused a later one while it still had version 2.
+    sqlx::query(
+        "insert into github_catalog.backup_policy_feedback
+             (message_id, acknowledged_policy_version, outcome, last_applied_policy_version)
+         values (gen_random_uuid(), 2, 'accepted', 1), (gen_random_uuid(), 3, 'rejected', 2)",
+    )
+    .execute(database.database.pool())
+    .await?;
+    for version in 1..=24_u64 {
+        name(&database, repository_id, &format!("acme/name-{version}")).await?;
+        assert_eq!(
+            publish(&database).await?,
+            PublicationOutcome::Published {
+                policy_version: version
+            }
+        );
+    }
+    let without: Vec<i64> = sqlx::query_scalar(
+        "select policy_version from github_catalog.backup_policy_publications
+         where document is null order by policy_version",
+    )
+    .fetch_all(database.database.pool())
+    .await?;
+    assert_eq!(without, [1, 3, 4]);
+    let versions = count(
+        &database,
+        "select count(*) from github_catalog.backup_policy_publications",
+    )
+    .await?;
+    assert_eq!(versions, 24);
+    database.cleanup().await?;
+    Ok(())
+}
+
 /// Where a user id can be in the publication of the policy.
 async fn places_with(database: &TestDatabase, user: &Owner) -> Fallible<i64> {
     Ok(sqlx::query_scalar(

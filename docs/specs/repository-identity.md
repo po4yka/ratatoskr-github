@@ -20,9 +20,16 @@ How the catalog knows that two observations are the same GitHub repository, also
 - A changed `owner/name` of a mirrored repository marks the [backup policy](vault-backup-policy-publication.md) as changed.
 - A transfer to another owner works the same way, because the numeric id stays the same. No second repository appears.
 
-## Collisions
+## A name that moves to another repository
 
-- One repository at a time holds a live alias. A claim on the live alias of another repository fails and changes neither repository.
-- After a rename, a different repository may claim the old name. It then holds the live alias, and the first repository keeps its superseded record.
+- One repository at a time holds a live alias.
+- The newest answer of GitHub decides. When a scan, an observation or an action gets an answer that says that numeric id B has the name now, the same transaction ends the live alias of repository A and gives it to B. Upper and lower case make no difference, as at GitHub. An action counts, because it checks the numeric id and the name against GitHub's answer first.
+- A keeps the ended alias as history, and has no live `owner/name` until an answer names it. A lookup of the name leads to B.
+- Until then the [backup policy](vault-backup-policy-publication.md) names A without a `source`, and the [watch observer](repository-watches.md#observer) skips A.
+- A scan names A again when a user stars A or has it in a list. A repository that is only tracked gets no name by itself. The user gives it back with an action, for example `track`, on the new address of A.
+- The [read routes](catalog-read-api.md) show the last known name of A until then.
+- The order in a listing has no effect, also when two repositories swap their names.
+- A claim without an answer of GitHub (`record_alias`) on the live alias of another repository fails and changes neither repository.
+- After a rename, a different repository may take the old name. The first repository keeps its superseded record.
 
-Tests: `crates/catalog/tests/identity.rs`, `crates/catalog/tests/backup_policy_source.rs`.
+Tests: `crates/catalog/tests/identity.rs`, `crates/catalog/tests/name_reuse.rs`, `services/catalog/tests/track_origination.rs`, `crates/catalog/tests/backup_policy_source.rs`.

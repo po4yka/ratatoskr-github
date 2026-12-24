@@ -19,6 +19,9 @@ use uuid::Uuid;
 /// The trailing delay used to coalesce catalog changes into one publication.
 pub const POLICY_DEBOUNCE: Duration = Duration::seconds(60);
 
+/// How many of the newest versions keep their document.
+const KEPT_DOCUMENTS: i64 = 20;
+
 /// One catalog entry considered while deriving the mirror policy.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BackupPolicyInput {
@@ -290,6 +293,7 @@ pub async fn publish_due_backup_policy(
     let policy = derive_backup_policy(version, &inputs)?;
     let document = serde_json::to_value(&policy).map_err(BackupPolicyError::Serialization)?;
     sqlx::query("insert into github_catalog.backup_policy_publications (policy_version, fingerprint, document) values ($1,$2,$3)").bind(i64::try_from(version).map_err(|_|invalid("policy_version"))?).bind(&fingerprint).bind(&document).execute(&mut *tx).await.map_err(PersistenceError::Query)?;
+    clear_old_documents(&mut tx).await?;
     let command = backup_policy_apply_envelope(Uuid::now_v7(), policy)?;
     enqueue(&mut tx, &command).await?;
     settle(
@@ -525,6 +529,27 @@ fn github_source(full_name: &str) -> Option<GitHubRepositorySource> {
 struct RawExclusion {
     scope: String,
     expression: String,
+}
+/// Clears the documents that are neither among the newest nor the one that Vault applied last.
+async fn clear_old_documents(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), PersistenceError> {
+    sqlx::query(
+        "update github_catalog.backup_policy_publications
+         set document = null
+         where document is not null
+           and policy_version <= (
+               select max(policy_version) from github_catalog.backup_policy_publications) - $1
+           and policy_version is distinct from (
+               select max(case outcome when 'accepted' then acknowledged_policy_version
+                                       else last_applied_policy_version end)
+               from github_catalog.backup_policy_feedback)",
+    )
+    .bind(KEPT_DOCUMENTS)
+    .execute(&mut **tx)
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
 }
 async fn settle(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

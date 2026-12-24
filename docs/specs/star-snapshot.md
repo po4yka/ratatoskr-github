@@ -17,7 +17,7 @@ Tests: `crates/catalog/tests/snapshot_flow.rs`, `crates/catalog/tests/incrementa
 
 ## Full snapshot
 
-- It reads the pages in ascending order, each once, until GitHub returns an empty page. Every listed repository gets its identity first.
+- It reads the pages in ascending order, each once, until GitHub returns an empty page. Every listed repository gets its identity and its [current name](repository-identity.md#a-name-that-moves-to-another-repository) first. A name that moved from another repository does not fail the run.
 - While it runs, readers see the previous state only.
 - At the end, one transaction puts the new state in place. Readers see the whole old state or the whole new one. The transaction:
   - stars the listed repositories;

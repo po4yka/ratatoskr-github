@@ -17,8 +17,8 @@ use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
 use ratatoskr_github_catalog::{
     AliasKind, AppliedOutcome, CredentialKey, Database, MutationContext, MutationError,
     MutationRequest, MutationSource, MutationStatus, ObserveError, ProviderAccess, RefusalReason,
-    RepositoryRef, TrackOutcome, allows_star_write, execute_mutation, load_active_pat,
-    note_refused_token, record_alias, record_fresh_repository, track_repository, upsert_repository,
+    RepositoryRef, TrackOutcome, allows_star_write, apply_alias_observation, execute_mutation,
+    load_active_pat, note_refused_token, record_fresh_repository, track_repository,
 };
 use ratatoskr_github_contracts::{
     GitHubAccountRef, GitHubRepositoryNumericId, GitHubRepositoryUrl, RepositoryActionCapability,
@@ -230,28 +230,16 @@ async fn execute_catalog_action(
     else {
         return Ok(target_changed_result(request.mode));
     };
-    let Ok(identity) = upsert_repository(&state.database, provider_repository_id).await else {
+    // The metadata is GitHub's answer for this numeric id and name, so both aliases are observations.
+    let observe = |kind, value| {
+        apply_alias_observation(&state.database, provider_repository_id, kind, None, value)
+    };
+    let (Ok(identity), Ok(_)) = (
+        observe(AliasKind::OwnerName, &fresh.body.full_name).await,
+        observe(AliasKind::HtmlUrl, request.target.canonical_url.as_str()).await,
+    ) else {
         return Ok(metadata_persistence_failure(request.mode));
     };
-    if record_alias(
-        &state.database,
-        identity.repository_id,
-        AliasKind::OwnerName,
-        &fresh.body.full_name,
-    )
-    .await
-    .is_err()
-        || record_alias(
-            &state.database,
-            identity.repository_id,
-            AliasKind::HtmlUrl,
-            request.target.canonical_url.as_str(),
-        )
-        .await
-        .is_err()
-    {
-        return Ok(metadata_persistence_failure(request.mode));
-    }
     let (owner, name) = repository_parts(&request.target.canonical_url)?;
     let alias = OwnerName {
         owner: owner.to_owned(),
