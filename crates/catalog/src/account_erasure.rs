@@ -10,8 +10,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::account_erasure_state::erase_owner_state;
-use crate::provider::ReqwestGithubApi;
-use crate::{CredentialKey, Database, OAuthAppCredentials, PersistenceError, load_active_oauth};
+use crate::{Database, PersistenceError};
 
 /// A failure while erasing one owner's GitHub Catalog data.
 #[derive(Debug, thiserror::Error)]
@@ -30,8 +29,9 @@ pub enum AccountErasureError {
 /// Erases one tenant's GitHub Catalog state for a published erasure command.
 ///
 /// The answer is recorded in the same transaction as the deletion, and a redelivery of the same
-/// operation returns the recorded outcome without contacting the provider or recomputing it from
-/// state that no longer exists.
+/// operation returns the recorded outcome instead of recomputing it from state that no longer exists.
+/// GitHub is never called and the token is not revoked there, so an owner with a stored token gets
+/// the outcome that an external grant remains.
 ///
 /// # Errors
 ///
@@ -39,9 +39,6 @@ pub enum AccountErasureError {
 /// was already recorded for a different owner.
 pub async fn erase_account(
     database: &Database,
-    github: &ReqwestGithubApi,
-    credential_key: Option<&CredentialKey>,
-    oauth_app: Option<&OAuthAppCredentials>,
     tenant: TenantRef,
     request: &AccountErasureRequested,
 ) -> Result<AccountErasureAcknowledged, AccountErasureError> {
@@ -52,13 +49,12 @@ pub async fn erase_account(
         return replay(request, &owner_digest, &recorded);
     }
 
-    let outcome = revoke_grants(database, github, credential_key, oauth_app, &owner_ref).await?;
-
     let mut transaction = database
         .pool()
         .begin()
         .await
         .map_err(PersistenceError::Query)?;
+    let outcome = outcome_for(&mut transaction, &owner_ref).await?;
     erase_owner_state(&mut transaction, &owner_ref).await?;
     let inserted = sqlx::query(
         "insert into github_catalog.account_erasure_operations (operation_id, owner_digest, outcome)
@@ -161,49 +157,26 @@ fn replay(
     Ok(acknowledgement(request, outcome))
 }
 
-/// Revokes every OAuth grant the owner's stored credentials hold. A credential that cannot be
-/// revoked, or whose grant cannot be confirmed, makes the outcome incomplete; it never stops the
-/// local erasure.
-async fn revoke_grants(
-    database: &Database,
-    github: &ReqwestGithubApi,
-    credential_key: Option<&CredentialKey>,
-    oauth_app: Option<&OAuthAppCredentials>,
+/// Reads, before the deletion, whether the owner has a token that stays valid at GitHub.
+async fn outcome_for(
+    connection: &mut sqlx::PgConnection,
     owner_ref: &str,
 ) -> Result<AccountErasureOutcome, PersistenceError> {
-    let credentials: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "select credential.account_id, credential.credential_kind, credential.oauth_client_id
-         from github_catalog.github_account_credentials credential
-         join github_catalog.github_accounts account on account.account_id = credential.account_id
-         where account.owner_ref = $1",
+    let holds_token: bool = sqlx::query_scalar(
+        "select exists (
+             select 1 from github_catalog.github_account_credentials credential
+             join github_catalog.github_accounts account
+                 on account.account_id = credential.account_id
+             where account.owner_ref = $1
+         )",
     )
     .bind(owner_ref)
-    .fetch_all(database.pool())
+    .fetch_one(connection)
     .await
     .map_err(PersistenceError::Query)?;
-
-    let mut outcome = AccountErasureOutcome::Verified;
-    for (account_id, credential_kind, credential_client_id) in credentials {
-        let matching_app = oauth_app.filter(|app| {
-            credential_kind == "oauth"
-                && credential_client_id.as_deref() == Some(app.client_id.as_str())
-        });
-        let Some(app) = matching_app else {
-            outcome = AccountErasureOutcome::IncompleteExternalGrantRevocation;
-            continue;
-        };
-        let Some(key) = credential_key else {
-            outcome = AccountErasureOutcome::IncompleteExternalGrantRevocation;
-            continue;
-        };
-        let Ok(access_token) = load_active_oauth(database, account_id, key, &app.client_id).await
-        else {
-            outcome = AccountErasureOutcome::IncompleteExternalGrantRevocation;
-            continue;
-        };
-        if github.revoke_oauth_grant(app, &access_token).await.is_err() {
-            outcome = AccountErasureOutcome::IncompleteExternalGrantRevocation;
-        }
-    }
-    Ok(outcome)
+    Ok(if holds_token {
+        AccountErasureOutcome::IncompleteExternalGrantRevocation
+    } else {
+        AccountErasureOutcome::Verified
+    })
 }

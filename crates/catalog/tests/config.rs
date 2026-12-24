@@ -83,33 +83,17 @@ fn credential_key_configuration_is_accepted_but_never_serialized_or_debugged()
 }
 
 #[test]
-fn oauth_app_configuration_is_complete_and_redacted() -> Result<(), Box<dyn std::error::Error>> {
-    let client_id = "Iv1.abcdef0123456789";
-    let client_secret = "synthetic-oauth-client-secret";
-    let configured = Config::from_environment([
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", client_id),
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET", client_secret),
-    ]);
-
-    assert!(configured.is_ok(), "complete OAuth configuration must load");
-    let configured = configured?;
-    let serialized = serde_json::to_string(&configured)?;
-    let debug = format!("{configured:?}");
-    assert!(!serialized.contains(client_secret));
-    assert!(!debug.contains(client_secret));
-
-    for entries in [
-        vec![("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", client_id)],
-        vec![("RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET", client_secret)],
+fn the_retired_oauth_application_settings_are_refused() {
+    for key in [
+        "RATATOSKR__GITHUB_OAUTH__CLIENT_ID",
+        "RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET",
     ] {
-        let result = Config::from_environment(entries);
-        assert!(
-            result.is_err(),
-            "partial OAuth configuration must be refused"
-        );
+        let diagnostic = Config::from_environment([(key, "LEAKME")])
+            .expect_err("a retired key must fail")
+            .to_string();
+        assert!(diagnostic.contains("is not recognized"), "got {diagnostic}");
+        assert!(!diagnostic.contains("LEAKME"));
     }
-
-    Ok(())
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 Required tests:
 
-- OAuth/PAT scope, encryption, refresh/revoke, and account binding.
+- PAT scope, encryption, replacement, and account binding.
 - Repository rename/transfer/fork/archive/deletion with stable numeric identity.
 - Multi-page incremental and full snapshots, interruption, duplicate pages, checkpoints, and false-removal prevention.
 - Star-list reconciliation and membership authority.
