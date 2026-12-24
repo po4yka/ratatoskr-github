@@ -46,12 +46,12 @@ pub use commands::{
     SyncCommandError, handle_sync_command,
 };
 pub use config::{
-    AdminConfig, ApiConfig, BusConfig, Config, ConfigError, CredentialsConfig, GithubOAuthConfig,
-    InternalConfig, Limits, OAuthAppCredentials, ProviderConfig, StorageConfig, WatchConfig,
+    AdminConfig, ApiConfig, BusConfig, Config, ConfigError, CredentialsConfig, InternalConfig,
+    Limits, ProviderConfig, StorageConfig, WatchConfig,
 };
 pub use credentials::{
     CredentialError, CredentialKey, VerifiedGithubAccount, connect_pat, ensure_no_account,
-    load_active_oauth, load_active_pat, register_oauth, register_pat,
+    load_active_pat, register_pat,
 };
 pub use database::{Database, PersistenceError};
 pub use identity::{

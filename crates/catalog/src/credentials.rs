@@ -8,7 +8,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use crate::Database;
-use crate::config::OAuthAppCredentials;
 use crate::provider::{TokenPermission, TokenPermissions};
 
 /// Verified GitHub identity and scopes returned by provider authentication.
@@ -122,42 +121,14 @@ pub async fn load_active_pat(
     account_id: Uuid,
     key: &CredentialKey,
 ) -> Result<SecretString, CredentialError> {
-    load_active_credential(database, account_id, key, "pat", None).await
-}
-
-/// Loads one active OAuth credential issued to the expected application.
-///
-/// # Errors
-///
-/// Returns [`CredentialError`] when the credential is unavailable or cannot be decrypted.
-pub async fn load_active_oauth(
-    database: &Database,
-    account_id: Uuid,
-    key: &CredentialKey,
-    oauth_client_id: &str,
-) -> Result<SecretString, CredentialError> {
-    load_active_credential(database, account_id, key, "oauth", Some(oauth_client_id)).await
-}
-
-async fn load_active_credential(
-    database: &Database,
-    account_id: Uuid,
-    key: &CredentialKey,
-    credential_kind: &str,
-    oauth_client_id: Option<&str>,
-) -> Result<SecretString, CredentialError> {
     let stored: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
         "select credential.encrypted_token, credential.nonce
          from github_catalog.github_account_credentials credential
          join github_catalog.github_accounts account on account.account_id = credential.account_id
          where credential.account_id = $1
-           and credential.credential_kind = $2
-           and credential.oauth_client_id is not distinct from $3
            and account.status = 'connected'",
     )
     .bind(account_id)
-    .bind(credential_kind)
-    .bind(oauth_client_id)
     .fetch_optional(database.pool())
     .await
     .map_err(crate::PersistenceError::Query)?;
@@ -190,60 +161,47 @@ pub async fn register_pat(
     key: &CredentialKey,
     verified: &VerifiedGithubAccount,
 ) -> Result<(), CredentialError> {
-    register_credential(
-        database,
-        account_id,
-        pat,
-        key,
-        verified,
-        CredentialProvenance::Pat,
+    ensure_identity(verified)?;
+    let sealed = seal(account_id, &pat, key)?;
+    let mut transaction = database
+        .pool()
+        .begin()
+        .await
+        .map_err(crate::PersistenceError::Query)?;
+    let known: Option<Option<i64>> = sqlx::query_scalar(
+        "select provider_user_id from github_catalog.github_accounts
+         where account_id = $1 and status <> 'revoked'
+         for update",
     )
+    .bind(account_id)
+    .fetch_optional(&mut *transaction)
     .await
-}
-
-/// Registers an already provider-verified OAuth access token for one account.
-///
-/// # Errors
-///
-/// Returns [`CredentialError`] when registration cannot complete.
-pub async fn register_oauth(
-    database: &Database,
-    account_id: Uuid,
-    access_token: SecretString,
-    key: &CredentialKey,
-    verified: &VerifiedGithubAccount,
-    oauth_app: &OAuthAppCredentials,
-) -> Result<(), CredentialError> {
-    register_credential(
-        database,
-        account_id,
-        access_token,
-        key,
-        verified,
-        CredentialProvenance::OAuth(&oauth_app.client_id),
+    .map_err(crate::PersistenceError::Query)?;
+    let known = known.ok_or(CredentialError::AccountUnavailable)?;
+    if known.is_some_and(|provider_user_id| provider_user_id != verified.provider_user_id) {
+        return Err(CredentialError::DifferentGithubUser);
+    }
+    sqlx::query(
+        "update github_catalog.github_accounts
+         set status = 'connected', provider_user_id = $2, provider_login = $3,
+             granted_scopes = $4, missing_permissions = $5, unverified_permissions = $6
+         where account_id = $1",
     )
+    .bind(account_id)
+    .bind(verified.provider_user_id)
+    .bind(&verified.login)
+    .bind(granted_names(verified))
+    .bind(names(&verified.permissions.missing))
+    .bind(names(&verified.permissions.unverified))
+    .execute(&mut *transaction)
     .await
-}
-
-enum CredentialProvenance<'a> {
-    Pat,
-    OAuth(&'a str),
-}
-
-impl CredentialProvenance<'_> {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Pat => "pat",
-            Self::OAuth(_) => "oauth",
-        }
-    }
-
-    fn oauth_client_id(&self) -> Option<&str> {
-        match self {
-            Self::Pat => None,
-            Self::OAuth(client_id) => Some(*client_id),
-        }
-    }
+    .map_err(crate::PersistenceError::Query)?;
+    store_credential(&mut transaction, account_id, key, sealed).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::PersistenceError::Query)?;
+    Ok(())
 }
 
 /// Refuses a Ratatoskr user who already has an account.
@@ -305,14 +263,7 @@ pub async fn connect_pat(
     .execute(&mut *transaction)
     .await
     .map_err(crate::PersistenceError::Query)?;
-    store_credential(
-        &mut transaction,
-        account_id,
-        key,
-        &CredentialProvenance::Pat,
-        sealed,
-    )
-    .await?;
+    store_credential(&mut transaction, account_id, key, sealed).await?;
     transaction
         .commit()
         .await
@@ -339,57 +290,6 @@ async fn refuse_existing_account(
     existing.map_or(Ok(()), |account_id| {
         Err(CredentialError::AccountExists { account_id })
     })
-}
-
-async fn register_credential(
-    database: &Database,
-    account_id: Uuid,
-    token: SecretString,
-    key: &CredentialKey,
-    verified: &VerifiedGithubAccount,
-    provenance: CredentialProvenance<'_>,
-) -> Result<(), CredentialError> {
-    ensure_identity(verified)?;
-    let sealed = seal(account_id, &token, key)?;
-    let mut transaction = database
-        .pool()
-        .begin()
-        .await
-        .map_err(crate::PersistenceError::Query)?;
-    let known: Option<Option<i64>> = sqlx::query_scalar(
-        "select provider_user_id from github_catalog.github_accounts
-         where account_id = $1 and status <> 'revoked'
-         for update",
-    )
-    .bind(account_id)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(crate::PersistenceError::Query)?;
-    let known = known.ok_or(CredentialError::AccountUnavailable)?;
-    if known.is_some_and(|provider_user_id| provider_user_id != verified.provider_user_id) {
-        return Err(CredentialError::DifferentGithubUser);
-    }
-    sqlx::query(
-        "update github_catalog.github_accounts
-         set status = 'connected', provider_user_id = $2, provider_login = $3,
-             granted_scopes = $4, missing_permissions = $5, unverified_permissions = $6
-         where account_id = $1",
-    )
-    .bind(account_id)
-    .bind(verified.provider_user_id)
-    .bind(&verified.login)
-    .bind(granted_names(verified))
-    .bind(names(&verified.permissions.missing))
-    .bind(names(&verified.permissions.unverified))
-    .execute(&mut *transaction)
-    .await
-    .map_err(crate::PersistenceError::Query)?;
-    store_credential(&mut transaction, account_id, key, &provenance, sealed).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(crate::PersistenceError::Query)?;
-    Ok(())
 }
 
 fn ensure_identity(verified: &VerifiedGithubAccount) -> Result<(), CredentialError> {
@@ -445,25 +345,20 @@ async fn store_credential(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
     key: &CredentialKey,
-    provenance: &CredentialProvenance<'_>,
     sealed: SealedToken,
 ) -> Result<(), CredentialError> {
     sqlx::query(
         "insert into github_catalog.github_account_credentials
-             (account_id, key_version, credential_kind, oauth_client_id, encrypted_token, nonce)
-         values ($1, $2, $3, $4, $5, $6)
+             (account_id, key_version, encrypted_token, nonce)
+         values ($1, $2, $3, $4)
          on conflict (account_id) do update set
              key_version = excluded.key_version,
-             credential_kind = excluded.credential_kind,
-             oauth_client_id = excluded.oauth_client_id,
              encrypted_token = excluded.encrypted_token,
              nonce = excluded.nonce,
              updated_at = now()",
     )
     .bind(account_id)
     .bind(&key.version)
-    .bind(provenance.kind())
-    .bind(provenance.oauth_client_id())
     .bind(sealed.ciphertext)
     .bind(sealed.nonce)
     .execute(&mut **transaction)
