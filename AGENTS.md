@@ -179,8 +179,8 @@ interactions; Ratatoskr collections and tags; another service's credentials.
 
 Use a `ratatoskr-workspace` changeset for a change to a GitHub or event contract, the desired policy
 for Vault, an analysis request for Knowledge, a mode or operation result that Platform or a client
-reads, an auth or callback flow, or the legacy cutover. It lists producers, consumers, rollback and
-the effect on reconciliation. Order: contracts, consumers, producers, clients.
+reads, or an auth or callback flow. It lists producers, consumers, rollback and the effect on
+reconciliation. Order: contracts, consumers, producers, clients.
 
 ## Code Review Rules
 

@@ -2,7 +2,7 @@
 
 How the catalog learns which repositories an account stars, and when it may say that a star is gone. There are two scans: a full snapshot, which has authority, and an incremental scan, which only adds.
 
-The scans run inside the library's sync command ([sync-scheduling](sync-scheduling.md)) and inside `shadow-legacy`. The running service starts neither by itself.
+The scans run inside the library's sync command ([sync-scheduling](sync-scheduling.md)). The running service starts neither by itself.
 
 > Absence from a partial scan proves nothing. Only a completed full snapshot can remove a star.
 

@@ -6,7 +6,7 @@ How the catalog removes everything it holds for one owner. The caller gets an ou
 
 ## What is deleted
 
-- One transaction deletes the owner's accounts, credentials, stars, lists, sync runs, checkpoints, staging rows, watermarks, watches, analysis requests and links, audit rows, action attempts and import records.
+- One transaction deletes the owner's accounts, credentials, stars, lists, sync runs, checkpoints, staging rows, watermarks, watches, analysis requests and links, audit rows and action attempts.
 - Outbox and inbox rows of the owner go too. They are matched by the payload's `owner`, `tenant_id` or `payload.account`.
 - Rows without an owner stay: the catalog-wide backup policy command and its acknowledgement.
 - Rows of other owners stay.

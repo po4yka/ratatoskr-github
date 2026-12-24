@@ -18,7 +18,6 @@ mod database;
 mod envelopes;
 mod identity;
 mod incremental;
-mod legacy;
 mod list_mutations;
 mod metadata;
 mod modes;
@@ -48,8 +47,7 @@ pub use commands::{
 };
 pub use config::{
     AdminConfig, ApiConfig, BusConfig, Config, ConfigError, CredentialsConfig, GithubOAuthConfig,
-    InternalConfig, LegacyConfig, Limits, OAuthAppCredentials, ProviderConfig, StorageConfig,
-    WatchConfig,
+    InternalConfig, Limits, OAuthAppCredentials, ProviderConfig, StorageConfig, WatchConfig,
 };
 pub use credentials::{
     CredentialError, CredentialKey, VerifiedGithubAccount, connect_pat, ensure_no_account,
@@ -61,13 +59,6 @@ pub use identity::{
     resolve_alias, upsert_repository,
 };
 pub use incremental::{IncrementalScanError, IncrementalScanOutcome, run_incremental_scan};
-pub use legacy::{
-    LegacyCutoverReadiness, LegacyImportError, LegacyImportOutcome, LegacyImportRequest,
-    LegacyIntegration, LegacyOwnerMap, LegacyOwnerMapError, LegacyRepository, LegacyShadowError,
-    LegacyShadowReport, LegacySnapshot, LegacySource, LegacySourceError,
-    generate_legacy_shadow_report, import_legacy_snapshot, legacy_cutover_readiness,
-    legacy_shadow_account_ids,
-};
 pub use metadata::{
     AppliedOutcome, REVISION_HISTORY_LIMIT, ReadmeBlobError, RepositoryAnalysisSource,
     RepositorySourceError, apply_fresh_source, apply_not_modified, store_readme,

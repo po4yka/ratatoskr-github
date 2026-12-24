@@ -97,11 +97,6 @@ backup_policy_feedback
 mutation_audit
 repository_action_attempts
 account_erasure_operations
-legacy_import_runs
-legacy_import_accounts
-legacy_import_repository_records
-legacy_list_claims
-legacy_shadow_reports
 outbox_events
 inbox_events
 ```
@@ -440,7 +435,7 @@ would emit them.
 
 ## Implementation plan
 
-The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items 1 and 3 (service foundation; repository identity and metadata), item 4 (full star snapshots with atomic authority, checkpoints, and evidenced unstars), item 5 (watermark-governed incremental scans with gap-forced rescans, recorded drift repairs, and consumption of the platform-scheduler sync command by the library), item 6 (native star-list snapshots over GraphQL with atomic list authority, evidenced membership observations, tombstones, and truncation refusal), item 7 (repository modes with validated audited transitions, plus consent-carrying idempotent star/list mutations under an authorization context with truthful partial-success reporting), item 8 (desired backup policy publication to Vault) and item 9 (metadata-delta watches and analysis requests) are implemented. Item 2 is partly implemented: replacement PATs and OAuth tokens are stored encrypted with recorded scopes, and OAuth grant revocation runs during account erasure, but the OAuth PKCE authorization flow is planned. Item 10 has the `import-legacy`, `shadow-legacy` and `cutover-readiness` operator commands; the cutover itself is an operator decision that has not been taken.
+The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items 1 and 3 (service foundation; repository identity and metadata), item 4 (full star snapshots with atomic authority, checkpoints, and evidenced unstars), item 5 (watermark-governed incremental scans with gap-forced rescans, recorded drift repairs, and consumption of the platform-scheduler sync command by the library), item 6 (native star-list snapshots over GraphQL with atomic list authority, evidenced membership observations, tombstones, and truncation refusal), item 7 (repository modes with validated audited transitions, plus consent-carrying idempotent star/list mutations under an authorization context with truthful partial-success reporting), item 8 (desired backup policy publication to Vault) and item 9 (metadata-delta watches and analysis requests) are implemented. Item 2 is partly implemented: replacement PATs and OAuth tokens are stored encrypted with recorded scopes, and OAuth grant revocation runs during account erasure, but the OAuth PKCE authorization flow is planned.
 
 ## Workspace integration
 

@@ -107,7 +107,6 @@ you change. The numbered invariants in `AGENTS.md` apply everywhere and are not 
   metadata, never a full private provider response.
 - Every message type is versioned by its contract. `INTERFACES.md` lists the subjects in use.
 - Database and network roles have the least privilege they need.
-- A legacy import maps data into this model. Do not port the legacy Python class graph.
 
 ## Telemetry
 

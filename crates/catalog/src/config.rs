@@ -30,8 +30,6 @@ pub struct Config {
     pub credentials: CredentialsConfig,
     /// GitHub OAuth application configuration.
     pub github_oauth: GithubOAuthConfig,
-    /// Ephemeral retired-source configuration used only by import commands.
-    pub legacy: LegacyConfig,
     /// Resource and shutdown limits.
     pub limits: Limits,
 }
@@ -325,41 +323,6 @@ impl fmt::Debug for OAuthAppCredentials {
     }
 }
 
-/// Temporary source configuration for one legacy import invocation.
-#[derive(Clone, Serialize)]
-pub struct LegacyConfig {
-    #[serde(skip_serializing)]
-    source_database_url: Option<String>,
-}
-
-impl LegacyConfig {
-    /// Returns the temporary source URL required by a legacy import command.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigError`] when no isolated source was configured.
-    pub fn source_database_url(&self) -> Result<&str, ConfigError> {
-        self.source_database_url.as_deref().ok_or_else(|| {
-            ConfigError::new(
-                "RATATOSKR__LEGACY__SOURCE_DATABASE_URL",
-                "must be configured for legacy import",
-            )
-        })
-    }
-}
-
-impl fmt::Debug for LegacyConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("LegacyConfig")
-            .field(
-                "source_database_url",
-                &self.source_database_url.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
-
 /// Finite limits used by the process foundation.
 #[derive(Debug, Clone, Serialize)]
 pub struct Limits {
@@ -533,12 +496,6 @@ fn apply_entry(config: &mut Config, key: &str, value: &str) -> Result<(), Config
         "RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET" => {
             config.github_oauth.client_secret = Some(SecretString::from(value.to_owned()));
         }
-        "RATATOSKR__LEGACY__SOURCE_DATABASE_URL" => {
-            value
-                .parse::<sqlx::postgres::PgConnectOptions>()
-                .map_err(|_| ConfigError::new(key, "must be a PostgreSQL connection URL"))?;
-            config.legacy.source_database_url = Some(value.to_owned());
-        }
         "RATATOSKR__LIMITS__DATABASE_CONNECTIONS" => {
             config.limits.database_connections = parse_positive(key, value)?;
         }
@@ -662,9 +619,6 @@ impl Default for Config {
             github_oauth: GithubOAuthConfig {
                 client_id: None,
                 client_secret: None,
-            },
-            legacy: LegacyConfig {
-                source_database_url: None,
             },
             limits: Limits {
                 database_connections: 8,

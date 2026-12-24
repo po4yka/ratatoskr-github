@@ -4,8 +4,7 @@
 //! Star writes use the documented, server-side-idempotent `addStar` and
 //! `removeStar` mutations. List-membership writes use
 //! `updateUserListsForItem`, present in the public GraphQL schema though
-//! undocumented - the same operations the retired monolith ran in
-//! production. List identity requires GraphQL node ids, so resolving a
+//! undocumented. List identity requires GraphQL node ids, so resolving a
 //! repository node id from its owner/name precedes every star or list write.
 //!
 //! Every reply carries rate-limit accounting for the shared ledger.
@@ -18,8 +17,7 @@ use crate::rate_limit::RateLimitHeaders;
 use serde::Deserialize;
 use serde_json::json;
 
-/// The documented, server-side-idempotent star write. Legacy proof:
-/// `addStar` on an already-starred repository succeeds.
+/// The documented, server-side-idempotent star write.
 const ADD_STAR_MUTATION: &str = "mutation($starrableId: ID!) {
   addStar(input: {starrableId: $starrableId}) {
     starrable { ... on Repository { databaseId viewerHasStarred } }
@@ -39,9 +37,8 @@ const REPOSITORY_NODE_ID_QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { id }
 }";
 
-/// The undocumented-but-public-schema list-membership write the legacy
-/// deployment used in production. It replaces the item's complete list set,
-/// so callers must compute the full desired set before writing.
+/// The undocumented-but-public-schema list-membership write. It replaces the item's complete list
+/// set, so callers must compute the full desired set before writing.
 const SET_ITEM_LISTS_MUTATION: &str = "mutation($itemId: ID!, $listIds: [ID!]!) {
   updateUserListsForItem(input: {itemId: $itemId, listIds: $listIds}) {
     lists { id }
@@ -522,7 +519,7 @@ mod set_lists_tests {
         assert_eq!(
             body["query"].as_str(),
             Some(SET_ITEM_LISTS_MUTATION),
-            "the wire document must be exactly the legacy-proven replacement write"
+            "the wire document must be exactly the replacement write"
         );
         assert_eq!(body["variables"]["itemId"], "gid://repository/1");
         assert_eq!(
