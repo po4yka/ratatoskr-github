@@ -50,7 +50,8 @@ Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watc
 
 - An answer settles a request only when the owner, the repository id, the numeric id, the request id and the source revision all match and the request is `pending`. Any other answer changes nothing.
 - The same message again is a duplicate and changes nothing.
-- A completion stores the opaque result reference and links it to the repository once per owner.
+- A completion stores the opaque result reference and links it to the repository once per owner. The link keeps the result of the newest request, so an answer that comes late to an older request does not replace it.
+- Knowledge ends a request that still waits there when a newer one for the repository arrives: `failed` with `dependency_unavailable`, retryable. The catalog stores this and sends nothing again, because the newer request covers the current state.
 - A failure stores one of `source_unavailable`, `contract_invalid`, `dependency_unavailable` or `not_authorized`.
 
 Tests: `crates/catalog/tests/watch_analysis_flow.rs`.

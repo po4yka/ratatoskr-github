@@ -709,7 +709,8 @@ where
              on conflict (owner_ref, repository_id) do update set
                  request_id = excluded.request_id,
                  analysis_result_ref = excluded.analysis_result_ref,
-                 completed_at = excluded.completed_at",
+                 completed_at = excluded.completed_at
+             where repository_analysis_links.request_id < excluded.request_id",
         )
         .bind(terminal.owner().to_string())
         .bind(

@@ -218,6 +218,42 @@ async fn a_repository_that_returns_to_an_earlier_state_is_requested_again()
         .collect();
     assert_eq!(keys.len(), 4);
     assert!(first.request_id.to_string() < third.request_id.to_string());
+
+    // An answer to an older request can come last. The link keeps the newest one.
+    let later = fixed_now() + time::Duration::days(1);
+    while dispatch_due_repository_analysis(&database.database, later).await?
+        != AnalysisDispatch::NotDue
+    {}
+    for (request, result) in [
+        (third, "analysis:018f0000-0000-7000-8000-00000000090a"),
+        (second, "analysis:018f0000-0000-7000-8000-00000000090b"),
+    ] {
+        let completion = RepositoryAnalysisCompleted {
+            owner: request.owner,
+            repository_id: request.repository_id,
+            github_repository_numeric_id: request.github_repository_numeric_id,
+            request_id: request.request_id,
+            source_revision: request.source_revision.clone(),
+            analysis_result_ref: EntityRef::parse(result)?,
+            completed_at: WireTimestamp::now(), // wall-clock: opaque fixture value, unused by any assertion in this file
+            extensions: Extensions::new(),
+        };
+        assert_eq!(
+            consume_repository_analysis_completed(
+                &database.database,
+                uuid::Uuid::now_v7(),
+                &completion
+            )
+            .await?,
+            TerminalFactOutcome::Resolved
+        );
+    }
+    let linked: String = sqlx::query_scalar(
+        "select analysis_result_ref from github_catalog.repository_analysis_links",
+    )
+    .fetch_one(database.database.pool())
+    .await?;
+    assert_eq!(linked, "analysis:018f0000-0000-7000-8000-00000000090a");
     database.cleanup().await?;
     Ok(())
 }
