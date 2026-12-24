@@ -93,6 +93,7 @@ async fn valid_pat_reconnects_only_the_matching_imported_account()
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned(), "read:user".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -159,6 +160,7 @@ async fn pat_registration_records_pat_provenance() -> Result<(), Box<dyn std::er
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -217,6 +219,7 @@ async fn configured_oauth_credential_records_its_issuing_application()
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
         &oauth_app,
     )

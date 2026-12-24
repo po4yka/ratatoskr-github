@@ -12,10 +12,10 @@ use ratatoskr_github_catalog::provider::ReqwestGithubApi;
 use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
 use ratatoskr_github_catalog::{
     Config, CredentialError, Database, LegacyImportError, LegacyImportRequest, LegacyOwnerMap,
-    LegacyShadowError, LegacySource, LegacySourceError, VerifiedGithubAccount,
-    generate_legacy_shadow_report, import_legacy_snapshot, init_telemetry,
-    legacy_cutover_readiness, legacy_shadow_account_ids, load_active_pat, register_pat,
-    run_full_snapshot, run_star_list_snapshot,
+    LegacyShadowError, LegacySource, LegacySourceError, TokenPermission, VerifiedGithubAccount,
+    connect_pat, ensure_no_account, generate_legacy_shadow_report, import_legacy_snapshot,
+    init_telemetry, legacy_cutover_readiness, legacy_shadow_account_ids, load_active_pat,
+    register_pat, run_full_snapshot, run_star_list_snapshot,
 };
 use ratatoskr_github_catalog_service::bus::{Bus, BusError, BusSettings};
 use ratatoskr_github_catalog_service::observer::WatchObserver;
@@ -41,14 +41,14 @@ enum ProcessError {
     /// A command was refused before performing work.
     #[error("operator command is invalid: {0}")]
     Command(#[from] OperatorCommandError),
-    /// The account identifier was malformed.
-    #[error("operator account identifier is invalid")]
+    /// The account or user identifier was malformed.
+    #[error("operator account or user identifier is invalid")]
     AccountIdentifier,
-    /// Standard input could not provide a replacement PAT.
-    #[error("replacement PAT input was unavailable")]
+    /// Standard input could not provide a PAT.
+    #[error("PAT input was unavailable")]
     PatInput(#[source] std::io::Error),
     /// Standard input did not contain a PAT.
-    #[error("replacement PAT input was empty")]
+    #[error("PAT input was empty")]
     EmptyPatInput,
     /// Provider credential verification failed without exposing provider details.
     #[error("provider credential verification failed")]
@@ -104,6 +104,7 @@ async fn run() -> Result<(), ProcessError> {
     let config = Config::load()?;
     match command {
         OperatorCommand::CheckConfig => Ok(()),
+        OperatorCommand::ConnectPat { user_id } => connect_account(&config, &user_id).await,
         OperatorCommand::ReconnectPat { account_id } => {
             register_replacement_pat(&config, &account_id).await
         }
@@ -273,34 +274,67 @@ async fn connect_bus(config: &Config) -> Result<Option<Bus>, ProcessError> {
     Ok(Some(bus))
 }
 
-async fn register_replacement_pat(config: &Config, account_id: &str) -> Result<(), ProcessError> {
-    let account_id = Uuid::parse_str(account_id).map_err(|_| ProcessError::AccountIdentifier)?;
+/// Creates the account of a Ratatoskr user from a PAT on standard input.
+async fn connect_account(config: &Config, user_id: &str) -> Result<(), ProcessError> {
+    let user_id = Uuid::parse_str(user_id).map_err(|_| ProcessError::AccountIdentifier)?;
     let key = config.credentials.encryption_key()?;
-    let pat = read_replacement_pat()?;
+    let pat = read_pat()?;
     let database = connect_database(config).await?;
     let result = async {
-        let gateway = provider_gateway(config)?;
-        let authenticated = gateway
-            .authenticate_pat(pat.expose_secret())
+        ensure_no_account(&database, user_id).await?;
+        let verified = provider_gateway(config)?
+            .verify_pat(pat.expose_secret())
             .await
             .map_err(ProcessError::Provider)?;
-        register_pat(
-            &database,
-            account_id,
-            pat,
-            &key,
-            &VerifiedGithubAccount {
-                provider_user_id: authenticated.provider_user_id,
-                login: authenticated.login,
-                granted_scopes: authenticated.granted_scopes,
-            },
-        )
-        .await
-        .map_err(ProcessError::Credential)
+        let account_id = connect_pat(&database, user_id, pat, &key, &verified).await?;
+        Ok::<_, ProcessError>((account_id, verified))
     }
     .await;
     database.close().await;
-    result
+    let (account_id, verified) = result?;
+    write_account_report(account_id, &verified)
+}
+
+async fn register_replacement_pat(config: &Config, account_id: &str) -> Result<(), ProcessError> {
+    let account_id = Uuid::parse_str(account_id).map_err(|_| ProcessError::AccountIdentifier)?;
+    let key = config.credentials.encryption_key()?;
+    let pat = read_pat()?;
+    let database = connect_database(config).await?;
+    let result = async {
+        let verified = provider_gateway(config)?
+            .verify_pat(pat.expose_secret())
+            .await
+            .map_err(ProcessError::Provider)?;
+        register_pat(&database, account_id, pat, &key, &verified).await?;
+        Ok::<_, ProcessError>(verified)
+    }
+    .await;
+    database.close().await;
+    write_account_report(account_id, &result?)
+}
+
+/// Prints whose token was stored and what it allows, without the token.
+fn write_account_report(
+    account_id: Uuid,
+    verified: &VerifiedGithubAccount,
+) -> Result<(), ProcessError> {
+    let names = |permissions: &[TokenPermission]| {
+        permissions
+            .iter()
+            .map(|permission| permission.as_str())
+            .collect::<Vec<_>>()
+    };
+    write_operator_output(
+        &serde_json::json!({
+            "account_id": account_id,
+            "github_user_id": verified.provider_user_id,
+            "github_login": verified.login,
+            "granted": names(&verified.permissions.granted),
+            "missing": names(&verified.permissions.missing),
+            "unverified": names(&verified.permissions.unverified),
+        })
+        .to_string(),
+    )
 }
 
 /// The provider gateway every command and the server share: the configured provider origin
@@ -325,7 +359,7 @@ async fn connect_database(config: &Config) -> Result<Database, ProcessError> {
     Ok(database)
 }
 
-fn read_replacement_pat() -> Result<SecretString, ProcessError> {
+fn read_pat() -> Result<SecretString, ProcessError> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)

@@ -15,10 +15,14 @@ create table if not exists github_catalog.github_accounts (
     status     text not null,
     provider_user_id bigint,
     provider_login text,
-    -- Granted provider scopes as observed at connect/refresh time; mutation
-    -- authorization checks capabilities against this set. Empty until the
-    -- credential flows populate it.
+    -- What the credential was found to allow at the last connect or reconnect: the classic
+    -- scopes that GitHub names and the permissions that a read proved. Mutation authorization
+    -- checks this set.
     granted_scopes text[] not null default '{}',
+    -- Permissions that the last credential check found missing, and those that no read can prove.
+    -- A refused star moves its permission from the second set to the first.
+    missing_permissions text[] not null default '{}',
+    unverified_permissions text[] not null default '{}',
     created_at timestamptz not null default now(),
     constraint github_accounts_owner_ref_check
         check (owner_ref ~ '^(user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z][a-z0-9-]{1,63})$'),
@@ -26,6 +30,10 @@ create table if not exists github_catalog.github_accounts (
         check (status in ('connected', 'reauthorization_required', 'revoked')),
     constraint github_accounts_connected_provider_identity_check
         check ((status <> 'connected') or (provider_user_id is not null)),
+    constraint github_accounts_permissions_check
+        check ((missing_permissions || unverified_permissions) <@ array[
+            'starring:read', 'starring:write', 'lists:read', 'lists:write', 'private_metadata:read'
+        ]),
     constraint github_accounts_provider_user_id_check
         check ((provider_user_id is null) or (provider_user_id > 0))
 );

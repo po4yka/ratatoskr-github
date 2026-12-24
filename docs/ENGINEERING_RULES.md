@@ -35,7 +35,7 @@ you change. The numbered invariants in `AGENTS.md` apply everywhere and are not 
 
 ## Accounts and credentials
 
-- Support only an authentication mode that has a design. Replacement personal access tokens and
+- Support only an authentication mode that has a design. Personal access tokens and
   stored OAuth tokens have one today.
 - Record the granted scopes, the expiry or refresh metadata, the provider account ID and the
   connection status.

@@ -11,7 +11,8 @@
 //! Every reply carries rate-limit accounting for the shared ledger.
 
 use crate::provider::{
-    GraphqlRateLimit, ProviderError, ReqwestGithubApi, graphql_rate_limit, rate_headers_from,
+    GraphqlError, GraphqlRateLimit, ProviderError, ReqwestGithubApi, graphql_rate_limit,
+    is_permission_refusal, rate_headers_from,
 };
 use crate::rate_limit::RateLimitHeaders;
 use serde::Deserialize;
@@ -248,7 +249,9 @@ struct UpdatedListRef {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MutationEnvelope {
-    data: MutationData,
+    data: Option<MutationData>,
+    #[serde(default)]
+    errors: Vec<GraphqlError>,
     rate_limit: Option<GraphqlRateLimit>,
 }
 
@@ -279,9 +282,10 @@ impl MutationEnvelope {
     /// without the confirmation payload classifies as an unclassifiable
     /// 200, mirroring how strict parsing treats malformed provider bodies.
     fn confirmation(&self, selector: MutationSelector) -> Option<bool> {
+        let data = self.data.as_ref()?;
         let payload = match selector {
-            MutationSelector::AddStar => self.data.add_star.as_ref()?,
-            MutationSelector::RemoveStar => self.data.remove_star.as_ref()?,
+            MutationSelector::AddStar => data.add_star.as_ref()?,
+            MutationSelector::RemoveStar => data.remove_star.as_ref()?,
         };
         Some(payload.starrable.viewer_has_starred)
     }
@@ -352,7 +356,14 @@ async fn star_write(
         }
     };
     let Some(viewer_has_starred) = envelope.confirmation(selector_of(document)) else {
-        // A GraphQL-level error reply carries no usable confirmation
+        if envelope
+            .errors
+            .iter()
+            .any(|error| is_permission_refusal(&error.message))
+        {
+            return Err(ProviderError::PermissionMissing);
+        }
+        // Any other GraphQL-level error reply carries no usable confirmation
         // payload; it cannot be distinguished from a malformed body here.
         return Err(ProviderError::UnexpectedStatus { status: 200 });
     };

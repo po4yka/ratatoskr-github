@@ -63,6 +63,7 @@ pub async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             provider_user_id: 45,
             login: "revocation-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
         &app,
     )

@@ -5,7 +5,8 @@ The only path from the catalog to GitHub's REST and GraphQL APIs: the origin, th
 ## Origin and transport
 
 - `RATATOSKR__PROVIDER__BASE_URL` names the provider origin. The default is `https://api.github.com`. Only an HTTPS origin or a numeric loopback HTTP origin is accepted.
-- The server, `reconnect-pat` and `shadow-legacy` all use this origin. No command names an origin of its own.
+- Every request carries the `User-Agent` `ratatoskr-github-catalog/<version>`. GitHub rejects a request without one.
+- The server, `connect-pat`, `reconnect-pat` and `shadow-legacy` all use this origin. No command names an origin of its own.
 - The connect timeout is 5 s and cannot be configured. The timeout of a whole request is `RATATOSKR__PROVIDER__TIMEOUT_MS`: default 30000, allowed 1000 to 120000. A timeout is a transport error of the provider, not an answer.
 - Redirects are never followed.
 

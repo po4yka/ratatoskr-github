@@ -7,7 +7,8 @@ The service uses the star write through the [repository API](repository-interact
 ## Authorization
 
 - A write names the acting account, the principal, the calling source (`telegram` or `web`) and an idempotency key. The repository API always records `telegram` as the source.
-- Star and unstar need the scope `repo` or `public_repo`. List writes need `user`.
+- Star and unstar need the classic scope `repo` or `public_repo`, or the permission `starring:write` as granted or unverified. List writes need the classic scope `user`. [Account credentials](account-credential-reconnect.md#permissions) says how the permissions are found.
+- When GitHub refuses a star or an unstar because the token lacks the permission, that write is `failed`, and an unverified `starring:write` becomes missing. Later attempts are refused as `missing_scope`.
 - A write for an account that is not connected (`account_not_connected`) or lacks the scope (`missing_scope`) is refused before provider contact, and an audit row records the refusal.
 - The checks run in this order: authorization, a key that already succeeded, the `ignored` mode, the rate budget, then the provider.
 

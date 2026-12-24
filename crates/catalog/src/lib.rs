@@ -52,8 +52,8 @@ pub use config::{
     WatchConfig,
 };
 pub use credentials::{
-    CredentialError, CredentialKey, VerifiedGithubAccount, load_active_oauth, load_active_pat,
-    register_oauth, register_pat,
+    CredentialError, CredentialKey, VerifiedGithubAccount, connect_pat, ensure_no_account,
+    load_active_oauth, load_active_pat, register_oauth, register_pat,
 };
 pub use database::{Database, PersistenceError};
 pub use identity::{
@@ -83,6 +83,7 @@ pub use observe::{
     ObserveError, ObserveOutcome, ProviderAccess, WatchedRepository, observe_repository,
     record_fresh_repository, record_observation_attempt, select_watched_repositories,
 };
+pub use provider::{TokenPermission, TokenPermissions, allows_star_write};
 pub use snapshot::{FullSnapshotOutcome, SnapshotError, run_full_snapshot};
 pub use star_lists::{
     ListMember, StarListSnapshotOutcome, StarListSummary, StarListsError, current_list_members,

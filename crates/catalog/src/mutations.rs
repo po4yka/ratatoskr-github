@@ -16,6 +16,7 @@ use crate::mutation_trail::{
     AuditOutcome, failed_outcome, insert_audit_row, paused_outcome, refused_outcome,
     successful_outcome_exists,
 };
+use crate::provider::{ProviderError, TokenPermission, allows_star_write};
 use crate::provider_mutations::MutationApi;
 use crate::rate_limit::{RateLimitLedger, TokenRef};
 
@@ -167,21 +168,13 @@ enum MutationCapability {
 }
 
 impl MutationCapability {
-    /// The granted-scope names that satisfy this capability, mirroring the
-    /// legacy deployment's requirements: stars ride the repository-read
-    /// scopes, while list writes demand the broader `user` scope.
-    const fn accepted_scopes(self) -> &'static [&'static str] {
+    /// Whether the recorded permissions of an account satisfy this capability. A list write needs
+    /// the classic `user` scope, because no fine-grained permission covers it.
+    fn satisfied_by(self, granted: &[String], unverified: &[String]) -> bool {
         match self {
-            Self::Star => &["repo", "public_repo"],
-            Self::ListWrite => &["user"],
+            Self::Star => allows_star_write(granted, unverified),
+            Self::ListWrite => granted.iter().any(|scope| scope == "user"),
         }
-    }
-
-    /// Whether a granted-scope set satisfies this capability.
-    fn satisfied_by(self, granted: &[String]) -> bool {
-        self.accepted_scopes()
-            .iter()
-            .any(|accepted| granted.iter().any(|scope| scope == accepted))
     }
 }
 
@@ -413,8 +406,9 @@ async fn authorization_refusal(
     context: &MutationContext,
     request: &MutationRequest,
 ) -> Result<Option<RefusalReason>, PersistenceError> {
-    let account = sqlx::query_as::<_, (String, Vec<String>)>(
-        "select status, granted_scopes from github_catalog.github_accounts
+    let account = sqlx::query_as::<_, (String, Vec<String>, Vec<String>)>(
+        "select status, granted_scopes, unverified_permissions
+         from github_catalog.github_accounts
          where account_id = $1",
     )
     .bind(context.account_id)
@@ -424,11 +418,9 @@ async fn authorization_refusal(
 
     Ok(match account {
         None => Some(RefusalReason::AccountNotConnected),
-        Some((status, _granted_scopes)) if status != "connected" => {
-            Some(RefusalReason::AccountNotConnected)
-        }
-        Some((_status, granted_scopes)) => {
-            let satisfied = required_capability(request).satisfied_by(&granted_scopes);
+        Some((status, ..)) if status != "connected" => Some(RefusalReason::AccountNotConnected),
+        Some((_status, granted, unverified)) => {
+            let satisfied = required_capability(request).satisfied_by(&granted, &unverified);
             (!satisfied).then_some(RefusalReason::MissingScope)
         }
     })
@@ -499,6 +491,9 @@ async fn execute_star_write<G: MutationApi>(
             reply
         }
         Err(error) => {
+            if matches!(error, ProviderError::PermissionMissing) {
+                record_missing_star_write(runtime.database, runtime.context.account_id).await?;
+            }
             return failed_outcome(
                 runtime.database,
                 runtime.context,
@@ -536,6 +531,26 @@ async fn execute_star_write<G: MutationApi>(
                 MutationError::ProviderConfirmedPersistence { source }
             }
         })
+}
+
+/// GitHub's refusal settles an unverified star permission, so the next star is refused before
+/// provider contact.
+async fn record_missing_star_write(
+    database: &Database,
+    account_id: Uuid,
+) -> Result<(), PersistenceError> {
+    sqlx::query(
+        "update github_catalog.github_accounts
+         set unverified_permissions = array_remove(unverified_permissions, $2),
+             missing_permissions = array_append(missing_permissions, $2)
+         where account_id = $1 and $2 = any(unverified_permissions)",
+    )
+    .bind(account_id)
+    .bind(TokenPermission::StarringWrite.as_str())
+    .execute(database.pool())
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
 }
 
 /// Persists the projection and audit only after GitHub has confirmed the

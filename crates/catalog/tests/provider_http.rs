@@ -46,6 +46,7 @@ async fn authenticated_user_verifies_replacement_pat_and_observed_scopes()
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned(), "read:user".to_owned()],
+            classic: true,
         }
     );
     server.verify().await;
@@ -561,5 +562,29 @@ async fn a_stalled_provider_times_out() -> Result<(), Box<dyn std::error::Error>
         "four calls took {:?}",
         started.elapsed()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_request_names_the_client() -> Result<(), Box<dyn std::error::Error>> {
+    // GitHub rejects a request without a User-Agent header.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&server)
+        .await;
+    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?
+        .with_timeout(std::time::Duration::from_secs(5))?;
+
+    let _page = gateway.list_starred(Some("token"), 1).await?;
+
+    let requests = server.received_requests().await.ok_or("no requests")?;
+    let agent = requests
+        .first()
+        .and_then(|request| request.headers.get("user-agent"))
+        .ok_or("the request carried no User-Agent")?
+        .to_str()?;
+    assert!(agent.starts_with("ratatoskr-github-catalog/"), "{agent}");
     Ok(())
 }

@@ -411,6 +411,7 @@ async fn provider_star_success_survives_later_persistence_failure_without_unstar
             provider_user_id: 7,
             login: "synthetic-owner".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -538,6 +539,7 @@ async fn provider_refusal_skips_dependent_policy_without_fabricated_success()
             provider_user_id: 7,
             login: "synthetic-owner".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -655,6 +657,7 @@ async fn exact_action_replay_returns_recorded_truth_and_conflicting_reuse_is_ref
             provider_user_id: 7,
             login: "synthetic-owner".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;

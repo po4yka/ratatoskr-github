@@ -1,21 +1,67 @@
 # Account credentials
 
-How a GitHub account gets a working credential again, and how credentials are stored. The operator runs the command for the account holder.
+How a Ratatoskr user gets a GitHub account, how that account gets a new token, and how credentials are stored. An operator runs the commands for the account holder.
 
 ## Account states
 
-An account is `connected`, `reauthorization_required` or `revoked`. An imported account starts as `reauthorization_required` and has no credential. Synchronization and provider writes are refused until it is connected.
+An account is `connected`, `reauthorization_required` or `revoked`. Synchronization and provider writes are refused unless it is connected. A Ratatoskr user has one account.
+
+## Connecting
+
+- `connect-pat <user-uuid>` reads a personal access token from standard input and creates the account of that Ratatoskr user as `connected`. The token is meant to be a fine-grained one.
+- A user who already has an account is refused before any contact with GitHub. The diagnostic names the command to run: `reconnect-pat <account-uuid>`.
+- The account and its encrypted credential are stored in one step.
 
 ## Reconnecting
 
-- `reconnect-pat <account-uuid>` reads a replacement personal access token from standard input. A token on the command line is refused before any contact with GitHub, and the diagnostic does not repeat it.
-- The catalog checks the token with `GET /user` before it changes anything. The granted scopes come from the header `x-oauth-scopes`.
-- Only an account in `reauthorization_required` can be reconnected. In one step the catalog stores the GitHub user id, the login, the scopes and the encrypted credential, and sets the account to `connected`.
-- When GitHub refuses the token, the account stays as it was and no credential is stored.
+- `reconnect-pat <account-uuid>` reads a new token from standard input and replaces the stored one. It takes an account that is `connected` or `reauthorization_required`, so it also rotates a token before it expires. A `revoked` or unknown account is refused.
+- The token must belong to the GitHub user of the account. A token of another GitHub user is refused. An account without a recorded GitHub user takes the identity of the token.
+- The account becomes `connected`, and the login and the recorded permissions are replaced.
 
-Planned: refuse a token whose GitHub user id differs from the one that was imported. Today the verified id replaces the imported one.
+## Rules for both commands
 
-Tests: `crates/catalog/tests/credentials.rs`, `services/catalog/tests/operator_commands.rs`.
+- The token comes only from standard input. An argument beyond the identifier is refused, and no diagnostic repeats an argument or the token.
+- The token is checked with GitHub before anything is stored. When GitHub refuses it, limits the rate or cannot be reached, nothing changes.
+- On success the command prints one JSON object with `account_id`, `github_user_id`, `github_login` and the permission names in `granted`, `missing` and `unverified`. A missing permission does not stop the command.
+
+## Permissions
+
+The check sends `GET /user` and three small reads, and no write.
+
+| Permission | How it is established |
+|---|---|
+| `starring:read` | `GET /user/starred` |
+| `starring:write` | Classic token: the scope `repo` or `public_repo`. Fine-grained token: `unverified` when `starring:read` is granted, because only a write could prove it, and `missing` otherwise |
+| `lists:read` | A GraphQL query for the number of the viewer's lists. A refusal is `missing`; another GraphQL error is `unverified` |
+| `lists:write` | Classic token: the scope `user`. Fine-grained token: always `missing` |
+| `private_metadata:read` | `GET /user/repos?visibility=private`. A repository in the answer is `granted`; an empty answer is `unverified`, because it can also mean that the user has no private repository |
+
+- GitHub names the scopes of a classic token in the header `x-oauth-scopes`. A fine-grained token has no such header.
+- A `403` with an exhausted rate limit or `Retry-After` is not a missing permission. It stops the command.
+- The account stores the classic scopes and the granted permissions in `granted_scopes`, and the others in `missing_permissions` and `unverified_permissions`.
+- [Provider mutations](provider-mutations.md#authorization) says what a write needs, and what happens to an unverified permission that GitHub refuses.
+
+### The token to create
+
+A fine-grained token has one resource owner, which is a user or an organization. Choose the user's own account.
+
+| Feature | Setting of the fine-grained token |
+|---|---|
+| Read stars | Account permission "Starring": read |
+| Star and unstar | Account permission "Starring": read and write |
+| Metadata and README of public repositories | None. Every token reads public repositories |
+| Metadata of private repositories | Repository access that includes them, and the repository permission "Metadata": read |
+| README of private repositories | The same, and the repository permission "Contents": read |
+
+A fine-grained token cannot do these things:
+
+- Write native star lists. GitHub's permission reference has no permission for them, and the lists exist only in the GraphQL API. Whether the token can read lists is not documented, so the check asks GitHub.
+- Read private repositories of a second owner, or of an organization that has not approved the token.
+- Read a private repository in which the user is only an outside collaborator.
+
+A classic token with the scopes `repo` and `user` covers the lists, and it also grants write access to every repository of the user. The commands accept one.
+
+Tests: `crates/catalog/tests/credentials.rs`, `crates/catalog/tests/token_permissions.rs`, `services/catalog/tests/operator_commands.rs`.
 
 ## Storage
 

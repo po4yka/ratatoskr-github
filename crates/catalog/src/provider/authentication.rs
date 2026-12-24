@@ -15,6 +15,9 @@ pub struct AuthenticatedUser {
     pub login: String,
     /// Scopes GitHub reported for the credential.
     pub granted_scopes: Vec<String>,
+    /// Whether GitHub reported scopes at all; it does so for a classic token and never for a
+    /// fine-grained one.
+    pub classic: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,9 +101,9 @@ impl ReqwestGithubApi {
             .map_err(ProviderError::Transport)?;
         match response.status() {
             reqwest::StatusCode::OK => {
-                let scopes = response
-                    .headers()
-                    .get("x-oauth-scopes")
+                let scope_header = response.headers().get("x-oauth-scopes");
+                let classic = scope_header.is_some();
+                let scopes = scope_header
                     .and_then(|value| value.to_str().ok())
                     .map_or_default(|value| {
                         value
@@ -121,6 +124,7 @@ impl ReqwestGithubApi {
                     provider_user_id: body.id,
                     login: body.login,
                     granted_scopes: scopes,
+                    classic,
                 })
             }
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {

@@ -7,11 +7,14 @@ use crate::rate_limit::RateLimitHeaders;
 
 mod authenticated;
 mod authentication;
+mod permissions;
 mod rate;
 mod transport;
 
 pub use authenticated::AuthenticatedGithubApi;
 pub use authentication::AuthenticatedUser;
+pub(crate) use permissions::{GraphqlError, is_permission_refusal};
+pub use permissions::{TokenPermission, TokenPermissions, allows_star_write};
 pub(crate) use rate::{graphql_rate_limit, rate_headers_from};
 
 /// Fixed page size for starred-listing enumeration.
@@ -192,6 +195,9 @@ pub enum ProviderError {
     /// The token lacks access to the repository.
     #[error("access to the repository was denied")]
     Unauthorized,
+    /// The token lacks the permission that this operation needs.
+    #[error("the token lacks the permission for this operation")]
+    PermissionMissing,
     /// The bounded README representation exceeds the analysis acquisition limit.
     #[error("the repository README exceeds the permitted acquisition size")]
     ContentTooLarge,
