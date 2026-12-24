@@ -1,54 +1,164 @@
-//! End-to-end sync-command consumption: the platform scheduler command
-//! envelope validated, claimed durably through the inbox, dispatched to the
-//! scan flows, and escalated to a forced full rescan on ordering gaps.
+//! Sync commands from acceptance to the terminal operation report: the envelope that the platform
+//! scheduler publishes, the durable queue, the scans and what the operation is told.
 
+use std::collections::BTreeSet;
+
+use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_github_catalog::provider::ReqwestGithubApi;
-use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
+use ratatoskr_github_catalog::rate_limit::RateLimitLedger;
 use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{
-    ConsumedSyncCommand, FullSnapshotOutcome, IncrementalScanOutcome, RequestedSyncMode,
-    StarListSnapshotOutcome, handle_sync_command,
+    AcceptedSyncCommand, CredentialKey, SyncCommandError, SyncStep, TokenPermissions,
+    VerifiedGithubAccount, accept_sync_command, connect_pat, run_next_sync_command,
 };
+use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
+use secrecy::SecretString;
 use serde_json::json;
 use uuid::Uuid;
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
-/// Builds one platform scheduler command envelope for `github.sync.requested.v1`.
-fn envelope(command_id: Uuid, account: &str, mode: Option<&str>) -> String {
-    let mode_part = mode.map_or_default(|text| format!(r#", "mode": "{text}""#));
-    format!(
-        r#"{{
-            "command_id": "{command_id}",
-            "command_type": "github.sync.requested.v1",
-            "requested_at": "2026-08-25T00:00:00Z",
-            "operation_id": "{}",
-            "tenant_id": "user:{}",
-            "correlation_id": "sched/github-sync/occurrence",
-            "idempotency_key": "{command_id}",
-            "payload": {{ "account": "{account}"{mode_part} }}
-        }}"#,
-        Uuid::now_v7(),
-        Uuid::now_v7()
-    )
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const USER: Uuid = Uuid::from_u128(0x018f_0000_0000_7000_8000_0000_0000_0e01);
+const OPERATION: Uuid = Uuid::from_u128(0x018f_0000_0000_7000_8000_0000_0000_0e02);
+const PAT: &str = "synthetic-pat-for-sync";
+const KEY_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+/// A rate-limit reset in the year 2100, so the real clock never reaches it.
+const FAR_FUTURE_RESET: &str = "4102444800";
+
+/// The envelope that the platform scheduler publishes for `github.sync.requested.v1`.
+fn envelope(command_id: Uuid, payload: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "command_id": command_id,
+        "command_type": "github.sync.requested.v1",
+        "issued_at": "2026-08-25T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{OPERATION}"),
+        "correlation_id": format!("operation:{OPERATION}"),
+        "tenant_id": format!("user:{USER}"),
+        "schema_version": 1,
+        "payload": payload,
+    })
 }
 
-/// Seeds one connected account row with an explicit owner reference.
-async fn seed_account(
-    database: &ratatoskr_github_catalog::Database,
-    owner_ref: &str,
-) -> Result<Uuid, Box<dyn std::error::Error>> {
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts
-             (account_id, owner_ref, status, provider_user_id)
-         values ($1, $2, 'connected', 1)",
+fn key() -> Result<CredentialKey, Box<dyn std::error::Error>> {
+    Ok(CredentialKey::from_hex(KEY_HEX, "test-1")?)
+}
+
+/// A database with the connected account of [`USER`].
+async fn connected() -> Result<(TestDatabase, Uuid), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let account_id = connect_pat(
+        &database.database,
+        USER,
+        SecretString::from(PAT.to_owned()),
+        &key()?,
+        &VerifiedGithubAccount {
+            provider_user_id: 1,
+            login: "octocat".to_owned(),
+            granted_scopes: Vec::new(),
+            permissions: TokenPermissions::default(),
+        },
     )
-    .bind(account_id)
-    .bind(owner_ref)
-    .execute(database.pool())
     .await?;
-    Ok(account_id)
+    Ok((database, account_id))
+}
+
+async fn accept(
+    database: &TestDatabase,
+    envelope: &serde_json::Value,
+) -> Result<AcceptedSyncCommand, SyncCommandError> {
+    accept_sync_command(&database.database, envelope.to_string().as_bytes()).await
+}
+
+/// Runs the next due command with a fresh rate-limit budget, as a restarted service would.
+async fn step(
+    database: &TestDatabase,
+    server: &MockServer,
+) -> Result<SyncStep, Box<dyn std::error::Error>> {
+    Ok(run_next_sync_command(
+        &database.database,
+        &ReqwestGithubApi::for_base_url(&server.uri())?,
+        Some(&key()?),
+        &RateLimitLedger::new(),
+    )
+    .await?)
+}
+
+/// Makes a waiting command due, as the passing of time would.
+async fn make_due(database: &TestDatabase) -> TestResult {
+    sqlx::query("update github_catalog.pending_sync_commands set next_attempt_at = now()")
+        .execute(database.database.pool())
+        .await?;
+    Ok(())
+}
+
+/// Every operation report in the outbox, oldest first.
+async fn reports(
+    database: &TestDatabase,
+) -> Result<Vec<OperationReported>, Box<dyn std::error::Error>> {
+    let rows: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+        "select message_id, payload from github_catalog.outbox_events
+         where subject = 'evt.platform.operation.reported.v1' order by created_at, message_id",
+    )
+    .fetch_all(database.database.pool())
+    .await?;
+    let mut reports = Vec::new();
+    for (message_id, payload) in rows {
+        let envelope = EventEnvelope::from_json(payload.to_string().as_bytes())?;
+        assert_eq!(envelope.event_id.0, message_id);
+        assert_eq!(envelope.producer.as_str(), "ratatoskr-github");
+        assert_eq!(
+            envelope.tenant_id.map(|tenant| tenant.to_string()),
+            Some(format!("user:{USER}")),
+            "Platform applies only a report that names the owner of the operation"
+        );
+        let report: OperationReported = envelope.payload_as()?;
+        report.validate()?;
+        assert_eq!(report.operation_id.0, OPERATION);
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
+/// The status and stage of every report, oldest first.
+async fn progress(
+    database: &TestDatabase,
+) -> Result<Vec<(OperationStatus, Option<String>)>, Box<dyn std::error::Error>> {
+    Ok(reports(database)
+        .await?
+        .into_iter()
+        .map(|report| {
+            (
+                report.status,
+                report.stage.map(|stage| stage.as_str().to_owned()),
+            )
+        })
+        .collect())
+}
+
+fn stage(status: OperationStatus, stage: &str) -> (OperationStatus, Option<String>) {
+    (status, Some(stage.to_owned()))
+}
+
+/// The mode and status of every run, in mode order.
+async fn runs(database: &TestDatabase) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as("select mode, status from github_catalog.sync_runs order by mode, started_at")
+        .fetch_all(database.database.pool())
+        .await
+}
+
+fn run(mode: &str, status: &str) -> (String, String) {
+    (mode.to_owned(), status.to_owned())
+}
+
+async fn count(database: &TestDatabase, table: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select count(*) from github_catalog.{table}"
+    )))
+    .fetch_one(database.database.pool())
+    .await
 }
 
 /// Seeds the account's persisted high-water mark so commanded incremental
@@ -57,7 +167,7 @@ async fn seed_watermark(
     database: &ratatoskr_github_catalog::Database,
     account_id: Uuid,
     high_water_mark: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> TestResult {
     sqlx::query(
         "insert into github_catalog.star_watermarks (account_id, high_water_mark)
          values ($1, $2::timestamptz)",
@@ -103,17 +213,14 @@ impl Match for WithoutQueryParam {
 }
 
 /// Mounts the newest-first listing page a commanded incremental scan fetches.
-async fn mount_newest_first_page(
-    server: &MockServer,
-    page: u32,
-    body: String,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn mount_newest_first_page(server: &MockServer, page: u32, body: String) -> TestResult {
     Mock::given(method("GET"))
         .and(path("/user/starred"))
         .and(query_param("page", page.to_string()))
         .and(query_param("sort", "created"))
         .and(query_param("direction", "desc"))
         .and(header("accept", "application/vnd.github.star+json"))
+        .and(header("authorization", format!("Bearer {PAT}").as_str()))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string(body)
@@ -128,16 +235,13 @@ async fn mount_newest_first_page(
 }
 
 /// Mounts one unordered listing page - the wire shape a full snapshot uses.
-async fn mount_unordered_page(
-    server: &MockServer,
-    page: u32,
-    body: String,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn mount_unordered_page(server: &MockServer, page: u32, body: String) -> TestResult {
     Mock::given(method("GET"))
         .and(path("/user/starred"))
         .and(query_param("page", page.to_string()))
         .and(WithoutQueryParam { key: "sort" })
         .and(header("accept", "application/vnd.github.star+json"))
+        .and(header("authorization", format!("Bearer {PAT}").as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .up_to_n_times(1)
         .mount(server)
@@ -146,11 +250,7 @@ async fn mount_unordered_page(
 }
 
 /// Mounts one GraphQL star-list enumeration page matched by continuation.
-async fn mount_graphql_page(
-    server: &MockServer,
-    carries_cursor: bool,
-    body: String,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn mount_graphql_page(server: &MockServer, carries_cursor: bool, body: String) -> TestResult {
     let continuation = if carries_cursor {
         r#""after":"MQ""#
     } else {
@@ -168,7 +268,7 @@ async fn mount_graphql_page(
 
 /// Mounts the empty GraphQL enumeration the chained star-list snapshot
 /// fetches when a test's focus is the star-mode flow.
-async fn mount_empty_graphql(server: &MockServer) -> Result<(), Box<dyn std::error::Error>> {
+async fn mount_empty_graphql(server: &MockServer) -> TestResult {
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_string_contains(r#""after":null"#))
@@ -209,23 +309,21 @@ fn lists_page(edges: &[serde_json::Value], end_cursor: Option<&str>) -> String {
     .to_string()
 }
 
-#[tokio::test]
-async fn commanded_full_sync_chains_independent_list_snapshot()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = seed_account(&database.database, "tester").await?;
-    let server = MockServer::start().await;
+/// Mounts one starred repository and the empty page that ends the full listing.
+async fn mount_full_listing(server: &MockServer, id: i64) -> TestResult {
+    let page = format!(
+        "[{}]",
+        starred_item(id, "acme/commanded", "2026-06-20T00:00:00Z")
+    );
+    mount_unordered_page(server, 1, page).await?;
+    mount_unordered_page(server, 2, "[]".to_owned()).await
+}
 
-    mount_unordered_page(
-        &server,
-        1,
-        format!(
-            "[{}]",
-            starred_item(300_000_085, "acme/commanded-full", "2026-06-20T00:00:00Z")
-        ),
-    )
-    .await?;
-    mount_unordered_page(&server, 2, "[]".to_owned()).await?;
+#[tokio::test]
+async fn a_full_command_scans_stars_and_lists_and_reports_success() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let server = MockServer::start().await;
+    mount_full_listing(&server, 300_000_085).await?;
     mount_graphql_page(
         &server,
         false,
@@ -234,7 +332,7 @@ async fn commanded_full_sync_chains_independent_list_snapshot()
                 "gid://UserList/7",
                 "commanded list",
                 300_000_085,
-                "acme/commanded-full",
+                "acme/commanded",
             )],
             Some("MQ"),
         ),
@@ -242,221 +340,146 @@ async fn commanded_full_sync_chains_independent_list_snapshot()
     .await?;
     mount_graphql_page(&server, true, lists_page(&[], None)).await?;
 
-    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let envelope_json = envelope(Uuid::now_v7(), "tester", Some("full"));
-
-    let consumed = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-list-e2e"),
-        &envelope_json,
-    )
-    .await?;
-    let ConsumedSyncCommand::Handled(handled) = consumed else {
-        return Err(format!("a fresh command must be handled, got {consumed:?}").into());
-    };
-
-    assert!(
-        matches!(handled.full, Some(FullSnapshotOutcome::Completed { .. })),
-        "the commanded full star snapshot must complete"
-    );
-    assert!(
-        matches!(
-            handled.star_lists,
-            Some(StarListSnapshotOutcome::Completed { .. })
-        ),
-        "the chained list snapshot must complete too, got {:?}",
-        handled.star_lists
-    );
-
-    // Two peer runs recorded for the same account: the star mode and the
-    // independent list mode.
-    let modes: Vec<(String, String)> = sqlx::query_as(
-        "select mode, status from github_catalog.sync_runs where account_id = $1 order by mode",
-    )
-    .bind(account_id)
-    .fetch_all(database.database.pool())
-    .await?
-    .into_iter()
-    .collect();
+    let command_id = Uuid::now_v7();
+    let accepted = accept(&database, &envelope(command_id, &json!({"mode": "full"}))).await?;
+    assert_eq!(accepted, AcceptedSyncCommand::Queued);
     assert_eq!(
-        modes,
-        vec![
-            ("full".to_owned(), "completed".to_owned()),
-            ("star_lists".to_owned(), "completed".to_owned()),
-        ],
-        "one command yields one star-mode run and one independent star_lists run"
+        progress(&database).await?,
+        [(OperationStatus::Queued, None)],
+        "the acceptance is reported before any scan"
     );
+    assert_eq!(runs(&database).await?, [], "acceptance starts no scan");
 
+    let finished = step(&database, &server).await?;
+
+    assert_eq!(
+        finished,
+        SyncStep::Finished {
+            command_id,
+            status: OperationStatus::Succeeded
+        }
+    );
+    assert_eq!(
+        runs(&database).await?,
+        [run("full", "completed"), run("star_lists", "completed")]
+    );
+    assert_eq!(
+        progress(&database).await?,
+        [
+            (OperationStatus::Queued, None),
+            stage(OperationStatus::Running, "stars"),
+            stage(OperationStatus::Running, "star_lists"),
+            (OperationStatus::Succeeded, None),
+        ]
+    );
+    assert_eq!(count(&database, "pending_sync_commands").await?, 0);
+    assert_eq!(step(&database, &server).await?, SyncStep::Idle);
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn list_failure_never_invalidates_star_outcome() -> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    seed_account(&database.database, "tester").await?;
+async fn a_list_failure_leaves_the_stars_and_reports_partial_success() -> TestResult {
+    let (database, _account_id) = connected().await?;
     let server = MockServer::start().await;
-
-    // The star listing works; every GraphQL call fails.
-    mount_unordered_page(
-        &server,
-        1,
-        format!(
-            "[{}]",
-            starred_item(300_000_086, "acme/star-wins", "2026-06-21T00:00:00Z")
-        ),
-    )
-    .await?;
-    mount_unordered_page(&server, 2, "[]".to_owned()).await?;
+    mount_full_listing(&server, 300_000_086).await?;
+    // What GraphQL answers a token without access to the lists.
+    let refused = json!({
+        "data": {"viewer": {"lists": null}, "rateLimit": null},
+        "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible"}],
+    });
     Mock::given(method("POST"))
         .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(500))
-        .up_to_n_times(4)
+        .respond_with(ResponseTemplate::new(200).set_body_json(refused))
         .mount(&server)
         .await;
 
-    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let envelope_json = envelope(Uuid::now_v7(), "tester", Some("full"));
-
-    let consumed = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-independence-e2e"),
-        &envelope_json,
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "full"})),
     )
     .await?;
-    let ConsumedSyncCommand::Handled(handled) = consumed else {
-        return Err(format!("a fresh command must be handled, got {consumed:?}").into());
-    };
+    step(&database, &server).await?;
 
-    assert!(
-        matches!(handled.full, Some(FullSnapshotOutcome::Completed { .. })),
-        "the star outcome must survive the list failure untouched"
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::PartiallySucceeded);
+    assert_eq!(
+        last.warnings
+            .iter()
+            .map(|warning| warning.code.as_str())
+            .collect::<Vec<_>>(),
+        ["github.sync.star_lists_failed"]
     );
-    assert!(
-        matches!(
-            handled.star_lists,
-            Some(StarListSnapshotOutcome::Failed { .. })
-        ),
-        "the failed list snapshot is reported truthfully, got {:?}",
-        handled.star_lists
-    );
-
-    // The star run's authority is exactly as it wrote it.
-    let starred_rows: i64 =
+    let starred: i64 =
         sqlx::query_scalar("select count(*) from github_catalog.current_star_state where starred")
             .fetch_one(database.database.pool())
             .await?;
-    assert_eq!(
-        starred_rows, 1,
-        "the successful star snapshot's authority stands despite the list failure"
-    );
-    // The command is still consumed exactly once.
-    let inbox_count: i64 = sqlx::query_scalar("select count(*) from github_catalog.inbox_events")
-        .fetch_one(database.database.pool())
-        .await?;
-    assert_eq!(inbox_count, 1);
-
+    assert_eq!(starred, 1, "the star snapshot stands");
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn valid_envelope_dispatches_incremental_scan_and_records_inbox()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = seed_account(&database.database, "tester").await?;
-    seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
+async fn a_star_failure_does_not_stop_the_lists_and_reports_partial_success() -> TestResult {
+    let (database, _account_id) = connected().await?;
     let server = MockServer::start().await;
-
-    mount_newest_first_page(
-        &server,
-        1,
-        format!(
-            "[{}]",
-            starred_item(300_000_080, "acme/commanded", "2026-06-15T00:00:00Z")
-        ),
-    )
-    .await?;
-    mount_newest_first_page(&server, 2, "[]".to_owned()).await?;
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
     mount_empty_graphql(&server).await?;
 
-    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let envelope_json = envelope(Uuid::now_v7(), "tester", None);
-
-    let consumed = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
     )
     .await?;
+    step(&database, &server).await?;
 
-    let ConsumedSyncCommand::Handled(handled) = consumed else {
-        return Err(format!("a fresh command must be handled, got {consumed:?}").into());
-    };
-    assert_eq!(handled.account_id, account_id);
-    assert_eq!(handled.requested_mode, RequestedSyncMode::Incremental);
-    assert!(
-        matches!(
-            handled.incremental,
-            Some(IncrementalScanOutcome::Completed { .. })
-        ),
-        "the dispatched incremental scan must complete, got {:?}",
-        handled.incremental
-    );
-    assert!(
-        handled.full.is_none(),
-        "an incremental dispatch must not run a full snapshot"
-    );
-
-    // The consumption is recorded in the owned inbox and marked consumed.
-    let inbox_row: (Uuid, Option<String>, bool) = sqlx::query_as(
-        "select message_id, subject, consumed_at is not null
-             from github_catalog.inbox_events",
-    )
-    .fetch_one(database.database.pool())
-    .await?;
     assert_eq!(
-        inbox_row.0, handled.command_id,
-        "the claim keys on the command identity"
+        runs(&database).await?,
+        [run("full", "failed"), run("star_lists", "completed")]
     );
-    assert_eq!(inbox_row.1.as_deref(), Some("github.sync.requested.v1"));
-    assert!(
-        inbox_row.2,
-        "a handled command carries its consumption time"
-    );
-
-    // The delivery produced the incremental run plus its independent
-    // star-list snapshot, both completed.
-    let run_modes: Vec<String> =
-        sqlx::query_scalar("select mode from github_catalog.sync_runs order by mode")
-            .fetch_all(database.database.pool())
-            .await?
-            .into_iter()
-            .collect();
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::PartiallySucceeded);
     assert_eq!(
-        run_modes,
-        ["incremental", "star_lists"],
-        "one command yields the requested scan and the independent list refresh"
+        last.warnings
+            .first()
+            .map(|warning| warning.code.as_str().to_owned()),
+        Some("github.sync.stars_failed".to_owned())
     );
-
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn duplicate_command_redelivery_performs_no_second_effect()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = seed_account(&database.database, "tester").await?;
-    seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
+async fn a_command_that_established_nothing_reports_a_retryable_failure() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    // No mock answers, so GitHub refuses both scans with 404.
     let server = MockServer::start().await;
 
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
+    step(&database, &server).await?;
+
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::Failed);
+    let error = last.error.ok_or("a failure has an error")?;
+    assert_eq!(error.code.as_str(), "github.sync.provider_failed");
+    assert!(error.retryable);
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incremental_command_scans_the_new_stars_and_is_recorded_once() -> TestResult {
+    let (database, account_id) = connected().await?;
+    seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
+    let server = MockServer::start().await;
     mount_newest_first_page(
         &server,
         1,
@@ -468,267 +491,194 @@ async fn duplicate_command_redelivery_performs_no_second_effect()
     .await?;
     mount_newest_first_page(&server, 2, "[]".to_owned()).await?;
     mount_empty_graphql(&server).await?;
-
-    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
     let command_id = Uuid::now_v7();
-    let envelope_json = envelope(command_id, "tester", None);
+    let command = envelope(command_id, &json!({"mode": "incremental"}));
 
-    let first = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
-    )
-    .await?;
-    assert!(
-        matches!(first, ConsumedSyncCommand::Handled(_)),
-        "the first delivery must be handled, got {first:?}"
+    assert_eq!(
+        accept(&database, &command).await?,
+        AcceptedSyncCommand::Queued
     );
+    assert_eq!(
+        accept(&database, &command).await?,
+        AcceptedSyncCommand::Duplicate,
+        "a redelivery before the scan queues nothing"
+    );
+    step(&database, &server).await?;
+    assert_eq!(
+        accept(&database, &command).await?,
+        AcceptedSyncCommand::Duplicate,
+        "a redelivery after the scan queues nothing"
+    );
+    assert_eq!(step(&database, &server).await?, SyncStep::Idle);
 
-    // Redelivery of the byte-identical envelope is inert.
-    let second = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
+    assert_eq!(
+        runs(&database).await?,
+        [
+            run("incremental", "completed"),
+            run("star_lists", "completed")
+        ]
+    );
+    let inbox: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "select message_id, subject, consumed_at is not null from github_catalog.inbox_events",
     )
+    .fetch_all(database.database.pool())
     .await?;
     assert_eq!(
-        second,
-        ConsumedSyncCommand::Duplicate,
-        "the redelivered identity must short-circuit"
+        inbox,
+        [(command_id, "github.sync.requested.v1".to_owned(), true)]
     );
-
-    let star_run_count: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.sync_runs where mode in ('incremental', 'full')",
-    )
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(
-        star_run_count, 1,
-        "redelivery must not open a second star run"
-    );
-    let total_run_count: i64 = sqlx::query_scalar("select count(*) from github_catalog.sync_runs")
-        .fetch_one(database.database.pool())
-        .await?;
-    assert_eq!(
-        total_run_count, 2,
-        "the first delivery opened exactly the star run and its independent list run"
-    );
-
-    let inbox_count: i64 = sqlx::query_scalar("select count(*) from github_catalog.inbox_events")
-        .fetch_one(database.database.pool())
-        .await?;
-    assert_eq!(inbox_count, 1, "redelivery must not write a second claim");
-
-    // The page mocks allow exactly one fetch each; any refetch would fail
-    // verification below.
-    server.verify().await;
-
+    assert_eq!(reports(&database).await?.len(), 4);
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn foreign_command_type_is_rejected_without_side_effects()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    seed_account(&database.database, "tester").await?;
-    let gateway = ReqwestGithubApi::for_base_url(&MockServer::start().await.uri())?;
-
-    let envelope_json = envelope(Uuid::now_v7(), "tester", None).replace(
-        "github.sync.requested.v1",
-        "github.backup_policy.changed.v1",
-    );
-    let outcome = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
-    )
-    .await;
-
-    assert!(
-        matches!(
-            outcome,
-            Err(ratatoskr_github_catalog::SyncCommandError::Invalid(_))
-        ),
-        "a foreign command type must be rejected as invalid, got {outcome:?}"
-    );
-    let side_effects: (i64, i64) = sqlx::query_as(
-        "select (select count(*) from github_catalog.inbox_events),
-                (select count(*) from github_catalog.sync_runs)",
-    )
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(side_effects, (0, 0), "rejection must leave no rows");
-
+async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let valid = envelope(Uuid::now_v7(), &json!({"mode": "incremental"}));
+    let changed = |member: &str, value: serde_json::Value| {
+        let mut envelope = valid.clone();
+        envelope[member] = value;
+        envelope
+    };
+    for broken in [
+        json!([]),
+        changed("command_type", json!("github.backup_policy.changed.v1")),
+        changed("command_id", json!("not-a-uuid")),
+        changed("aggregate_id", json!("operation:not-a-uuid")),
+        changed("aggregate_id", json!(format!("job:{OPERATION}"))),
+        changed("aggregate_id", json!(null)),
+        changed("schema_version", json!(2)),
+        changed("producer", json!("ratatoskr-knowledge")),
+        changed("producer", json!(null)),
+        changed("payload", json!(null)),
+        changed("tenant_id", json!(format!("team:{USER}"))),
+        changed("tenant_id", json!(null)),
+    ] {
+        let outcome = accept(&database, &broken).await;
+        assert!(
+            matches!(outcome, Err(SyncCommandError::Invalid(_))),
+            "{broken} gave {outcome:?}"
+        );
+    }
+    let not_json = accept_sync_command(&database.database, b"{").await;
+    assert!(matches!(not_json, Err(SyncCommandError::Invalid(_))));
+    for table in ["inbox_events", "outbox_events", "pending_sync_commands"] {
+        assert_eq!(count(&database, table).await?, 0, "{table}");
+    }
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn malformed_tenant_is_rejected_without_side_effects()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    seed_account(&database.database, "tester").await?;
-    let gateway = ReqwestGithubApi::for_base_url(&MockServer::start().await.uri())?;
-
-    let envelope_json = envelope(Uuid::now_v7(), "tester", None).replace("\"user:", "\"team:");
-    let outcome = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
-    )
-    .await;
-
-    assert!(
-        matches!(
-            outcome,
-            Err(ratatoskr_github_catalog::SyncCommandError::Invalid(_))
-        ),
-        "a malformed tenant must be rejected as invalid, got {outcome:?}"
-    );
-    let side_effects: (i64, i64) = sqlx::query_as(
-        "select (select count(*) from github_catalog.inbox_events),
-                (select count(*) from github_catalog.sync_runs)",
-    )
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(side_effects, (0, 0), "rejection must leave no rows");
-
+async fn a_payload_outside_the_grammar_fails_the_operation_once() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let mut refused = 0;
+    for payload in [
+        json!({"mode": "rebuild"}),
+        json!({"mode": 1}),
+        json!({}),
+        // The command covers the account of the owner, so a payload that names one is a mistake.
+        json!({"mode": "full", "account": "octocat"}),
+    ] {
+        let command = envelope(Uuid::now_v7(), &payload);
+        assert_eq!(
+            accept(&database, &command).await?,
+            AcceptedSyncCommand::Refused,
+            "{payload}"
+        );
+        assert_eq!(
+            accept(&database, &command).await?,
+            AcceptedSyncCommand::Duplicate
+        );
+        refused += 1;
+        let reports = reports(&database).await?;
+        assert_eq!(reports.len(), refused);
+        let last = reports.last().ok_or("a report")?;
+        assert_eq!(last.status, OperationStatus::Failed);
+        let error = last.error.as_ref().ok_or("an error")?;
+        assert_eq!(error.code.as_str(), "github.sync.command_invalid");
+        assert!(!error.retryable);
+    }
+    assert_eq!(count(&database, "pending_sync_commands").await?, 0);
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn unknown_account_reference_is_rejected_without_side_effects()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    seed_account(&database.database, "tester").await?;
-    let gateway = ReqwestGithubApi::for_base_url(&MockServer::start().await.uri())?;
-
-    let envelope_json = envelope(Uuid::now_v7(), "ghost", None);
-    let outcome = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
-    )
-    .await;
-
-    assert!(
-        matches!(
-            outcome,
-            Err(ratatoskr_github_catalog::SyncCommandError::UnknownAccount)
-        ),
-        "an unknown account reference must be rejected, got {outcome:?}"
-    );
-    let side_effects: (i64, i64) = sqlx::query_as(
-        "select (select count(*) from github_catalog.inbox_events),
-                (select count(*) from github_catalog.sync_runs)",
-    )
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(side_effects, (0, 0), "rejection must leave no rows");
-
-    database.cleanup().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn disconnected_account_reference_is_rejected_without_side_effects()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = seed_account(&database.database, "tester").await?;
+async fn a_command_for_an_owner_without_a_connected_account_fails_the_operation() -> TestResult {
+    let (database, account_id) = connected().await?;
     sqlx::query(
         "update github_catalog.github_accounts set status = 'revoked' where account_id = $1",
     )
     .bind(account_id)
     .execute(database.database.pool())
     .await?;
-    let gateway = ReqwestGithubApi::for_base_url(&MockServer::start().await.uri())?;
-
-    let envelope_json = envelope(Uuid::now_v7(), "tester", None);
-    let outcome = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
+    let disconnected = accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
     )
-    .await;
-
-    assert!(
-        matches!(
-            outcome,
-            Err(ratatoskr_github_catalog::SyncCommandError::AccountNotConnected)
-        ),
-        "a disconnected account must be rejected, got {outcome:?}"
-    );
-    let side_effects: (i64, i64) = sqlx::query_as(
-        "select (select count(*) from github_catalog.inbox_events),
-                (select count(*) from github_catalog.sync_runs)",
-    )
-    .fetch_one(database.database.pool())
     .await?;
-    assert_eq!(side_effects, (0, 0), "rejection must leave no rows");
+    assert_eq!(disconnected, AcceptedSyncCommand::Refused);
+    let reported = reports(&database).await?;
+    assert_eq!(
+        reported
+            .iter()
+            .filter_map(|report| report.error.as_ref())
+            .map(|error| error.code.as_str())
+            .collect::<Vec<_>>(),
+        ["github.sync.account_not_connected"]
+    );
 
+    // An owner without any account, beside another owner who has one.
+    let mut stranger = envelope(Uuid::now_v7(), &json!({"mode": "incremental"}));
+    stranger["tenant_id"] = json!(format!("user:{}", Uuid::now_v7()));
+    assert_eq!(
+        accept(&database, &stranger).await?,
+        AcceptedSyncCommand::Refused
+    );
+    assert_eq!(count(&database, "pending_sync_commands").await?, 0);
     database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn unsupported_payload_mode_is_rejected_without_side_effects()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    seed_account(&database.database, "tester").await?;
-    let gateway = ReqwestGithubApi::for_base_url(&MockServer::start().await.uri())?;
-
-    let envelope_json = envelope(Uuid::now_v7(), "tester", Some("rebuild"));
-    let outcome = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
+async fn an_account_without_a_usable_token_fails_the_operation() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
     )
-    .await;
-
-    assert!(
-        matches!(
-            outcome,
-            Err(ratatoskr_github_catalog::SyncCommandError::Invalid(_))
-        ),
-        "an unsupported mode must be rejected as invalid, got {outcome:?}"
-    );
-    let side_effects: (i64, i64) = sqlx::query_as(
-        "select (select count(*) from github_catalog.inbox_events),
-                (select count(*) from github_catalog.sync_runs)",
-    )
-    .fetch_one(database.database.pool())
     .await?;
-    assert_eq!(side_effects, (0, 0), "rejection must leave no rows");
-
-    database.cleanup().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn gap_during_commanded_incremental_chains_full_rescan()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = seed_account(&database.database, "tester").await?;
-    seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
+    sqlx::query("delete from github_catalog.github_account_credentials")
+        .execute(database.database.pool())
+        .await?;
     let server = MockServer::start().await;
 
-    // The commanded incremental scan hits an unorderable page immediately.
+    step(&database, &server).await?;
+
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::Failed);
+    assert_eq!(
+        last.error.map(|error| error.code.as_str().to_owned()),
+        Some("github.sync.credential_unavailable".to_owned())
+    );
+    assert_eq!(runs(&database).await?, []);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .is_some_and(|all| all.is_empty())
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ordering_gap_runs_a_full_snapshot_in_the_same_command() -> TestResult {
+    let (database, account_id) = connected().await?;
+    seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
+    let server = MockServer::start().await;
     mount_newest_first_page(
         &server,
         1,
@@ -738,96 +688,160 @@ async fn gap_during_commanded_incremental_chains_full_rescan()
         ),
     )
     .await?;
-    // The chained full rescan enumerates through the unordered listing and
-    // finds one repository.
-    mount_unordered_page(
-        &server,
-        1,
-        format!(
-            "[{}]",
-            starred_item(300_000_091, "acme/rescued", "2026-06-20T00:00:00Z")
-        ),
-    )
-    .await?;
-    mount_unordered_page(&server, 2, "[]".to_owned()).await?;
+    mount_full_listing(&server, 300_000_091).await?;
     mount_empty_graphql(&server).await?;
 
-    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let envelope_json = envelope(Uuid::now_v7(), "tester", None);
-
-    let consumed = handle_sync_command(
-        &database.database,
-        &gateway,
-        &RateLimitLedger::new(),
-        &TokenRef::from_label("commands-e2e"),
-        &envelope_json,
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
     )
     .await?;
+    step(&database, &server).await?;
 
-    let ConsumedSyncCommand::Handled(handled) = consumed else {
-        return Err(format!("the gap-carrying command must be handled, got {consumed:?}").into());
-    };
-    let incremental = handled
-        .incremental
-        .expect("an incremental dispatch must report its outcome");
-    let IncrementalScanOutcome::GapDetected { .. } = incremental else {
-        return Err(format!("handling must report the gap, got {incremental:?}").into());
-    };
-    assert!(
-        matches!(
-            handled.full,
-            Some(ratatoskr_github_catalog::FullSnapshotOutcome::Completed { .. })
-        ),
-        "the gap must chain into a completed full rescan, got {:?}",
-        handled.full
-    );
-    assert!(
-        matches!(
-            handled.star_lists,
-            Some(ratatoskr_github_catalog::StarListSnapshotOutcome::Completed { .. })
-        ),
-        "the chained list snapshot still completes independently, got {:?}",
-        handled.star_lists
-    );
-
-    // Three runs tell the story: the failed incremental pass, the completing
-    // full rescan, and the independent list refresh - in deterministic order.
-    let run_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "select mode, status, failure_reason from github_catalog.sync_runs order by mode",
-    )
-    .fetch_all(database.database.pool())
-    .await?
-    .into_iter()
-    .collect();
-    assert_eq!(run_rows.len(), 3, "the gap chains into exactly one rescan");
-    assert_eq!(run_rows[0].0, "full");
-    assert_eq!(run_rows[0].1, "completed");
-    assert_eq!(run_rows[1].0, "incremental");
-    assert_eq!(run_rows[1].1, "failed");
-    assert!(
-        run_rows[1]
-            .2
-            .as_deref()
-            .is_some_and(|reason| reason.starts_with("starred_at ordering gap detected")),
-        "the failed pass names its gap, got {:?}",
-        run_rows[1].2
-    );
-    assert_eq!(run_rows[2].0, "star_lists");
-    assert_eq!(run_rows[2].1, "completed");
-
-    // Authority afterwards reflects the full snapshot's enumeration.
-    let provider_ids: Vec<i64> =
-        sqlx::query_scalar("select provider_repository_id from github_catalog.repositories order by provider_repository_id")
-            .fetch_all(database.database.pool())
-            .await?
-            .into_iter()
-            .collect();
     assert_eq!(
-        provider_ids,
-        [300_000_091],
-        "the rescan's enumeration is the surviving authority"
+        runs(&database).await?,
+        [
+            run("full", "completed"),
+            run("incremental", "failed"),
+            run("star_lists", "completed")
+        ]
+    );
+    let provider_ids: Vec<i64> =
+        sqlx::query_scalar("select provider_repository_id from github_catalog.repositories")
+            .fetch_all(database.database.pool())
+            .await?;
+    assert_eq!(provider_ids, [300_000_091], "nothing of the gap is kept");
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::Succeeded);
+    database.cleanup().await?;
+    Ok(())
+}
+
+/// Mounts one page of the full listing whose answer exhausts the rate budget.
+async fn mount_exhausting_page(server: &MockServer, page: u32, body: String) {
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .and(query_param("page", page.to_string()))
+        .and(WithoutQueryParam { key: "sort" })
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(body)
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", FAR_FUTURE_RESET),
+        )
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn an_exhausted_budget_waits_and_resumes_at_the_next_page() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let server = MockServer::start().await;
+    let first = format!(
+        "[{}]",
+        starred_item(300_000_100, "acme/first", "2026-06-20T00:00:00Z")
+    );
+    mount_exhausting_page(&server, 1, first).await;
+    mount_unordered_page(&server, 2, "[]".to_owned()).await?;
+    mount_empty_graphql(&server).await?;
+    let command_id = Uuid::now_v7();
+    accept(&database, &envelope(command_id, &json!({"mode": "full"}))).await?;
+
+    assert_eq!(
+        step(&database, &server).await?,
+        SyncStep::Waiting { command_id }
+    );
+    assert_eq!(
+        progress(&database).await?.last(),
+        Some(&stage(OperationStatus::Running, "waiting_for_rate_limit"))
+    );
+    assert_eq!(runs(&database).await?, [run("full", "running")]);
+    assert_eq!(
+        step(&database, &server).await?,
+        SyncStep::Idle,
+        "a waiting command is not due before the reset"
     );
 
+    make_due(&database).await?;
+    assert_eq!(
+        step(&database, &server).await?,
+        SyncStep::Finished {
+            command_id,
+            status: OperationStatus::Succeeded
+        }
+    );
+    assert_eq!(
+        runs(&database).await?,
+        [run("full", "completed"), run("star_lists", "completed")]
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_before_the_lists_does_not_repeat_the_star_scan() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let server = MockServer::start().await;
+    mount_exhausting_page(&server, 1, "[]".to_owned()).await;
+    mount_empty_graphql(&server).await?;
+    let command_id = Uuid::now_v7();
+    accept(&database, &envelope(command_id, &json!({"mode": "full"}))).await?;
+
+    assert_eq!(
+        step(&database, &server).await?,
+        SyncStep::Waiting { command_id }
+    );
+    make_due(&database).await?;
+    step(&database, &server).await?;
+
+    assert_eq!(
+        runs(&database).await?,
+        [run("full", "completed"), run("star_lists", "completed")]
+    );
+    let stages: BTreeSet<_> = progress(&database)
+        .await?
+        .into_iter()
+        .filter_map(|(_, stage)| stage)
+        .collect();
+    assert_eq!(
+        stages,
+        ["star_lists", "stars", "waiting_for_rate_limit"]
+            .map(str::to_owned)
+            .into()
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_internal_failure_is_retried_and_then_fails_the_operation() -> TestResult {
+    let (database, _account_id) = connected().await?;
+    let server = MockServer::start().await;
+    accept(
+        &database,
+        &envelope(Uuid::now_v7(), &json!({"mode": "incremental"})),
+    )
+    .await?;
+    sqlx::query("alter table github_catalog.star_watermarks rename to broken")
+        .execute(database.database.pool())
+        .await?;
+
+    let mut waits = 0;
+    while let SyncStep::Waiting { .. } = step(&database, &server).await? {
+        waits += 1;
+        assert!(waits < 10, "the retries must end");
+        make_due(&database).await?;
+    }
+
+    assert_eq!(waits, 4);
+    let last = reports(&database).await?.pop().ok_or("a report")?;
+    assert_eq!(last.status, OperationStatus::Failed);
+    assert_eq!(
+        last.error.map(|error| error.code.as_str().to_owned()),
+        Some("github.sync.internal_error".to_owned())
+    );
+    assert_eq!(count(&database, "pending_sync_commands").await?, 0);
     database.cleanup().await?;
     Ok(())
 }

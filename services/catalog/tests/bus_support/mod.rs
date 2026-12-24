@@ -1,6 +1,6 @@
 //! Shared broker provisioning and fixtures for the bus integration tests.
 //!
-//! Edge provisions the two streams and the three durables this service consumes in production
+//! Edge provisions the two streams and the four durables this service consumes in production
 //! (XR-021 CONTRACTS.md S04); these helpers play Edge for a test broker.
 
 #![allow(
@@ -39,16 +39,20 @@ pub const COMPLETED_SUBJECT: &str = "evt.knowledge.repository_analysis.completed
 pub const FAILED_SUBJECT: &str = "evt.knowledge.repository_analysis.failed.v1";
 pub const ACKNOWLEDGED_SUBJECT: &str = "evt.vault.backup_policy.acknowledged.v1";
 pub const APPLY_SUBJECT: &str = "cmd.vault.backup_policy.apply_requested.v1";
+pub const SYNC_SUBJECT: &str = "cmd.github.sync.requested.v1";
+pub const REPORTED_SUBJECT: &str = "evt.platform.operation.reported.v1";
 
 pub const COMPLETED_DURABLE: &str = "ratatoskr_github_analysis_completed";
 pub const FAILED_DURABLE: &str = "ratatoskr_github_analysis_failed";
 pub const ACKNOWLEDGED_DURABLE: &str = "ratatoskr_github_policy_acknowledged";
+pub const SYNC_DURABLE: &str = "ratatoskr_github_sync_requests";
 
-/// The three durables of S04 owned by this service: name and filter.
-pub const GITHUB_DURABLES: [(&str, &str); 3] = [
+/// The four durables owned by this service: name and filter.
+pub const GITHUB_DURABLES: [(&str, &str); 4] = [
     (COMPLETED_DURABLE, COMPLETED_SUBJECT),
     (FAILED_DURABLE, FAILED_SUBJECT),
     (ACKNOWLEDGED_DURABLE, ACKNOWLEDGED_SUBJECT),
+    (SYNC_DURABLE, SYNC_SUBJECT),
 ];
 
 /// Serializes tests that share the fixed stream and durable names of one broker.
@@ -71,6 +75,15 @@ pub fn fixed_wire_now() -> WireTimestamp {
     WireTimestamp::parse("2026-01-01T00:00:00Z").expect("fixed canonical wire timestamp")
 }
 
+/// The stream that carries `subject`.
+pub fn stream_of(subject: &str) -> &'static str {
+    if subject.starts_with("cmd.") {
+        COMMANDS_STREAM
+    } else {
+        EVENTS_STREAM
+    }
+}
+
 /// Creates both streams, purges them, and recreates the given durables with the S04 settings.
 pub async fn provision(
     client: &async_nats::Client,
@@ -87,19 +100,24 @@ pub async fn provision(
             .await?;
         stream.purge().await?;
     }
-    let events = context.get_stream(EVENTS_STREAM).await?;
     // A durable left by an earlier test would otherwise survive a call that omits it.
-    for (durable, _filter) in GITHUB_DURABLES {
-        let _absent = events.delete_consumer(durable).await;
+    for (durable, filter) in GITHUB_DURABLES {
+        let _absent = context
+            .get_stream(stream_of(filter))
+            .await?
+            .delete_consumer(durable)
+            .await;
     }
     for (durable, filter) in durables {
-        events
+        context
+            .get_stream(stream_of(filter))
+            .await?
             .create_consumer(jetstream::consumer::pull::Config {
                 durable_name: Some((*durable).to_owned()),
                 filter_subject: (*filter).to_owned(),
                 ack_policy: AckPolicy::Explicit,
                 deliver_policy: DeliverPolicy::All,
-                ack_wait: Duration::from_secs(30),
+                ack_wait: Duration::from_secs(if *durable == SYNC_DURABLE { 300 } else { 30 }),
                 ..jetstream::consumer::pull::Config::default()
             })
             .await?;

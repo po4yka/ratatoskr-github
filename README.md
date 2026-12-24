@@ -2,7 +2,7 @@
 
 `ratatoskr-github` is the GitHub Catalog bounded context for Ratatoskr. It records what repositories a user has starred or chosen to track, preserves GitHub metadata and list membership, coordinates repository analysis, and publishes the desired backup state consumed by Git Vault.
 
-> **Status:** a Rust service runs locally with strict configuration, structured process telemetry, operator health routes (`/live`, `/ready`, `/metrics`, `/version`), stable repository identity and star/list synchronization, encrypted replacement-PAT storage, audited repository modes and provider mutations, and desired-backup-policy publication. A separate loopback domain listener serves Edge-authenticated repository preview and confirmed `metadata`/`track`/`star` actions with durable replay and component-level partial results. The service takes part in the fleet bus: an outbox relay, three supervised result consumers and the dispatch loops run under its own narrow NATS identity, and a bearer-authorized byte route serves stored README bytes to Knowledge. A `track` action registers a metadata-delta watch, a periodic observer re-evaluates watched repositories, and the resulting repository-analysis requests reach Knowledge. Every provider call is time-bounded. An internet-facing API remains planned.
+> **Status:** a Rust service runs locally with strict configuration, structured process telemetry, operator health routes (`/live`, `/ready`, `/metrics`, `/version`), stable repository identity and star/list synchronization, encrypted replacement-PAT storage, audited repository modes and provider mutations, and desired-backup-policy publication. A separate loopback domain listener serves Edge-authenticated repository preview and confirmed `metadata`/`track`/`star` actions with durable replay and component-level partial results. The service takes part in the fleet bus: an outbox relay, four supervised consumers, the sync worker and the dispatch loops run under its own narrow NATS identity, and a bearer-authorized byte route serves stored README bytes to Knowledge. A `track` action registers a metadata-delta watch, a periodic observer re-evaluates watched repositories, and the resulting repository-analysis requests reach Knowledge. Every provider call is time-bounded. An internet-facing API remains planned.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -99,6 +99,7 @@ repository_action_attempts
 account_erasure_operations
 outbox_events
 inbox_events
+pending_sync_commands
 ```
 
 Repository identity, aliases, metadata projection with conditional requests,
@@ -155,28 +156,27 @@ This protects the catalog from false unstars caused by pagination errors, rate l
 
 ### Scheduled synchronization
 
-Synchronization runs on a schedule owned by the platform scheduler. The scheduler publishes this service's sync commands to `cmd.github.sync.requested.v1` using the platform command grammar (see platform ADR-0005 and the scheduler architecture notes); the catalog validates the envelope strictly, claims the command durably in `inbox_events` keyed by the command identity so at-least-once redelivery performs no second effect, dispatches the payload's requested mode (`incremental` by default, `full` for periodic reconciliation), and escalates an ordering gap into an immediate full rescan.
+Synchronization runs on a schedule owned by the platform scheduler. The scheduler publishes `cmd.github.sync.requested.v1`; the service queues the command, runs the requested scan and the star-list snapshot, and reports the progress and the end of the Platform operation. [`docs/specs/sync-scheduling.md`](docs/specs/sync-scheduling.md) has the rules.
 
-This service implements no registration API. Schedules are registered through the mechanism platform documents: an operator inserts disabled rows into platform's schedule table following platform's published statement form (see `ratatoskr-platform/deploy/README.md`, "Registering a schedule"), then enables them explicitly. This repository's two schedules:
+This service implements no registration API. An operator inserts disabled rows into platform's schedule table and enables them explicitly. `owner_user_id` is the Ratatoskr user who ran `connect-pat`; the scan uses the account of that user. This repository's two schedules:
 
 ```sql
--- Frequent incremental sync (every 5 minutes), created disabled.
 insert into operations.schedules
-    (owner_user_id, subject, payload, schedule_expression, enabled)
+    (schedule_id, service_name, name, owner_user_id, command_type, operation_kind,
+     payload, cron_expression, next_due_at, enabled, created_at, updated_at)
 values
-    (<user uuid>, 'github.sync.requested.v1', '{"account": "<github-login>"}',
-     '0 */5 * * * *', false);
-
--- Periodic full reconciliation (daily at 04:30), created disabled.
-insert into operations.schedules
-    (owner_user_id, subject, payload, schedule_expression, enabled)
-values
-    (<user uuid>, 'github.sync.requested.v1', '{"account": "<github-login>", "mode": "full"}',
-     '0 30 4 * * *', false);
+    -- Frequent incremental sync (every 5 minutes, UTC), created disabled.
+    (gen_random_uuid(), 'ratatoskr-github', 'incremental-sync', '<user uuid>',
+     'github.sync.requested.v1', 'github.sync',
+     '{"mode": "incremental"}', '*/5 * * * *', now(), false, now(), now()),
+    -- Periodic full reconciliation (daily at 04:30 UTC), created disabled.
+    (gen_random_uuid(), 'ratatoskr-github', 'full-sync', '<user uuid>',
+     'github.sync.requested.v1', 'github.sync',
+     '{"mode": "full"}', '30 4 * * *', now(), false, now(), now());
 
 -- Enable both after verification.
 update operations.schedules set enabled = true
-where subject = 'github.sync.requested.v1' and owner_user_id = <user uuid>;
+where service_name = 'ratatoskr-github';
 ```
 
 Column names follow platform's documented schema; if platform's statement form changes, platform's documentation wins over this example.
@@ -294,7 +294,7 @@ RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/github.nkey
 
 The service connects with the inbox prefix `_INBOX_github` and its identity may subscribe to nothing else, so it cannot read another service's JetStream deliveries. The seed is read from the absolute path at runtime and never logged. A non-loopback broker must use `tls://` and an identity. The identity's permissions are the GITHUB stanza in `deploy/nats/identity.conf`, a byte-equal copy of the stanza in the single reviewed ACL held by `ratatoskr-platform`.
 
-Edge provisions the three durables this service consumes on `ratatoskr_events`, and the service verifies them at startup and never creates one: `ratatoskr_github_analysis_completed` (`evt.knowledge.repository_analysis.completed.v1`), `ratatoskr_github_analysis_failed` (`evt.knowledge.repository_analysis.failed.v1`) and `ratatoskr_github_policy_acknowledged` (`evt.vault.backup_policy.acknowledged.v1`), each explicit-ack with a 30 s ack wait. It publishes `evt.knowledge.repository_analysis.requested.v1` and `cmd.vault.backup_policy.apply_requested.v1`. When the relay, a consumer or the broker connection stops before an orderly shutdown, readiness goes false and the process exits non-zero. A relay that keeps running but cannot publish also turns readiness off: when a pass attempted a publish, one failed, and the oldest unpublished row has three failed attempts or is older than 300 seconds, `/ready` answers 503 with `{"failing":["bus_publish"]}` until a pass leaves nothing stuck; the relay itself never stops. An envelope larger than the broker's `max_payload` minus 1 KiB can never be published, so its outbox row is marked `undeliverable_at` with `payload_too_large` and never counts against readiness. A publish that times out is indistinguishable from a denied one: check the NATS server log for a `Publish Violation`.
+Edge provisions the four durables this service consumes, and the service verifies them at startup and never creates one: `ratatoskr_github_analysis_completed` (`evt.knowledge.repository_analysis.completed.v1`), `ratatoskr_github_analysis_failed` (`evt.knowledge.repository_analysis.failed.v1`) and `ratatoskr_github_policy_acknowledged` (`evt.vault.backup_policy.acknowledged.v1`) on `ratatoskr_events`, and `ratatoskr_github_sync_requests` (`cmd.github.sync.requested.v1`) on `ratatoskr_commands`, each explicit-ack with a 30 s ack wait, except the last one with 300 s. It publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`. When the relay, a consumer or the broker connection stops before an orderly shutdown, readiness goes false and the process exits non-zero. A relay that keeps running but cannot publish also turns readiness off: when a pass attempted a publish, one failed, and the oldest unpublished row has three failed attempts or is older than 300 seconds, `/ready` answers 503 with `{"failing":["bus_publish"]}` until a pass leaves nothing stuck; the relay itself never stops. An envelope larger than the broker's `max_payload` minus 1 KiB can never be published, so its outbox row is marked `undeliverable_at` with `payload_too_large` and never counts against readiness. A publish that times out is indistinguishable from a denied one: check the NATS server log for a `Publish Violation`.
 
 Knowledge reads README bytes over the loopback domain listener:
 
@@ -423,6 +423,6 @@ The `ratatoskr-workspace` repository pins this repository as the `repos/github` 
 
 ## Project status
 
-Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1` and `cmd.vault.backup_policy.apply_requested.v1` and three supervised consumers read the Knowledge and Vault results under this service's own NATS identity and inbox prefix. Account erasure is implemented as a library operation with tests. It deletes the stored token and reports that the token stays valid at GitHub until its owner deletes it.
+Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`, and four supervised consumers read the Knowledge and Vault results and Platform's sync commands under this service's own NATS identity and inbox prefix. Account erasure is implemented as a library operation with tests. It deletes the stored token and reports that the token stays valid at GitHub until its owner deletes it.
 
-Not implemented: live consumption of `cmd.github.sync.requested.v1` over the bus (the library handles the command, and no bus consumer delivers it), the NATS transport of account erasure, and an internet-facing API. Sections above that describe those parts are planned architecture, not behavior.
+Not implemented: the NATS transport of account erasure and an internet-facing API. Sections above that describe those parts are planned architecture, not behavior.

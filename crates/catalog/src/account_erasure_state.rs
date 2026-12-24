@@ -11,14 +11,12 @@ type Transaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 /// The one predicate that decides which owner an outbox or inbox row belongs to.
 ///
-/// The real producers write three shapes and no other: a contract payload with a top-level
+/// The real producers write two shapes and no other: a contract payload with a top-level
 /// `owner` (`RepositoryAnalysisRequested`, `Completed` and `Failed`), a
-/// complete envelope with a `tenant_id`, and a stored `github.sync.requested.v1` command envelope
-/// whose payload names the `account`. Rows with none of them (the Vault policy command and its
-/// acknowledgement) are catalog-wide and untouched. `$1` is the owner reference.
+/// complete event or command envelope with a `tenant_id`. Rows with neither (the Vault policy command
+/// and its acknowledgement) are catalog-wide and untouched. `$1` is the owner reference.
 pub(crate) const OWNER_KEYED_PAYLOAD: &str = "(payload ->> 'owner' = $1 \
-     or payload ->> 'tenant_id' = $1 \
-     or payload #>> '{payload,account}' = $1)";
+     or payload ->> 'tenant_id' = $1)";
 
 /// Tables with a foreign key into `repositories` whose rows keep a repository alive.
 pub(crate) const OWNER_REFERENCES: &[&str] = &[
@@ -163,6 +161,11 @@ async fn delete_owner_rows(
     owner_ref: &str,
 ) -> Result<(), PersistenceError> {
     let statements = [
+        // First, so that a command that is running can no longer add a report after the outbox was
+        // cleared: its next change waits for this transaction and then finds no row.
+        format!(
+            "delete from github_catalog.pending_sync_commands where account_id in ({OWNER_ACCOUNTS})"
+        ),
         format!("delete from github_catalog.outbox_events where {OWNER_KEYED_PAYLOAD}"),
         format!("delete from github_catalog.inbox_events where {OWNER_KEYED_PAYLOAD}"),
         "delete from github_catalog.repository_action_attempts where owner_ref = $1".to_owned(),

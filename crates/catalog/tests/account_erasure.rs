@@ -123,7 +123,7 @@ async fn seed_owner_event_state(
         database,
         "inbox_events",
         "github.sync.requested.v1",
-        &json!({"tenant_id": owner_ref, "payload": {"account": owner_ref}}),
+        &json!({"tenant_id": owner_ref, "payload": {}}),
     )
     .await?;
     Ok(vec![("outbox_events", outbox), ("inbox_events", inbox)])

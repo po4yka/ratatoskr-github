@@ -12,6 +12,7 @@ aes-gcm.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 ratatoskr-backup-contracts.workspace = true
+ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-github-contracts.workspace = true
 ratatoskr-identifiers.workspace = true

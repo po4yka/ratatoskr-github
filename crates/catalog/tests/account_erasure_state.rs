@@ -67,12 +67,13 @@ async fn seed_events(
     let sync_command = json!({
         "command_id": Uuid::now_v7().to_string(),
         "command_type": "github.sync.requested.v1",
-        "requested_at": "2026-10-01T00:00:00Z",
-        "operation_id": Uuid::now_v7().to_string(),
+        "issued_at": "2026-10-01T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{}", Uuid::now_v7()),
+        "correlation_id": format!("operation:{}", Uuid::now_v7()),
         "tenant_id": owner.reference,
-        "correlation_id": "sched/github-sync/occurrence",
-        "idempotency_key": Uuid::now_v7().to_string(),
-        "payload": { "account": owner.reference },
+        "schema_version": 1,
+        "payload": {"mode": "full"},
     });
     let inbox = vec![
         insert_event(
@@ -141,9 +142,27 @@ async fn erasure_removes_every_owner_keyed_row_of_the_real_shapes() -> TestResul
     }
     attempt(&database, &other, 951_001, "metadata").await?;
 
+    for owner in [&erased, &other] {
+        sqlx::query(
+            "insert into github_catalog.pending_sync_commands
+                 (command_id, account_id, operation_id, mode)
+             values ($1, $2, $3, 'full')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(owner.account_id)
+        .bind(Uuid::now_v7())
+        .execute(database.database.pool())
+        .await?;
+    }
+
     let outcome = erase(&database, &erased).await?;
 
     assert_eq!(outcome, AccountErasureOutcome::Verified);
+    let queued: Vec<Uuid> =
+        sqlx::query_scalar("select account_id from github_catalog.pending_sync_commands")
+            .fetch_all(database.database.pool())
+            .await?;
+    assert_eq!(queued, [other.account_id]);
     let expected_outbox: BTreeSet<Uuid> = other_outbox
         .iter()
         .copied()

@@ -1,6 +1,6 @@
 //! `JetStream` relay, result consumers and dispatch loops (XR-021 CONTRACTS.md S02, S04, S09).
 //!
-//! The GitHub Catalog publishes two subjects and consumes three Edge-provisioned durables. Every
+//! The GitHub Catalog publishes three subjects and consumes four Edge-provisioned durables. Every
 //! task is supervised: when one returns before an orderly shutdown the supervisor returns an
 //! error, so the process marks itself not ready and exits non-zero instead of logging and
 //! staying ready.
@@ -14,8 +14,9 @@ use futures_util::StreamExt as _;
 use ratatoskr_backup_contracts::PolicyAcknowledged;
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_github_catalog::{
-    BackupPolicyError, Database, WatchError, consume_repository_analysis_completed,
-    consume_repository_analysis_failed, record_backup_policy_acknowledgment,
+    BackupPolicyError, Database, SyncCommandError, WatchError, accept_sync_command,
+    consume_repository_analysis_completed, consume_repository_analysis_failed,
+    record_backup_policy_acknowledgment,
 };
 use ratatoskr_github_contracts::{RepositoryAnalysisCompleted, RepositoryAnalysisFailed};
 use tokio::sync::watch;
@@ -24,9 +25,12 @@ use tokio::task::JoinSet;
 use crate::Lifecycle;
 use crate::observer::WatchObserver;
 use crate::relay::relay_loop;
+use crate::sync_worker::SyncWorker;
 
-/// The events stream every GitHub subject lives on, except the Vault command.
+/// The stream of the facts that this service consumes and publishes.
 const EVENTS_STREAM: &str = "ratatoskr_events";
+/// The stream of the commands.
+const COMMANDS_STREAM: &str = "ratatoskr_commands";
 /// Producer allowed to publish repository analysis results.
 const KNOWLEDGE_PRODUCER: &str = "ratatoskr-knowledge";
 /// Producer allowed to publish the Vault policy acknowledgement.
@@ -66,6 +70,12 @@ const POLICY_ACKNOWLEDGED: DurableSpec = DurableSpec {
     durable: "ratatoskr_github_policy_acknowledged",
     filter: "evt.vault.backup_policy.acknowledged.v1",
     ack_wait: Duration::from_secs(30),
+};
+const SYNC_REQUESTS: DurableSpec = DurableSpec {
+    stream: COMMANDS_STREAM,
+    durable: "ratatoskr_github_sync_requests",
+    filter: "cmd.github.sync.requested.v1",
+    ack_wait: Duration::from_secs(300),
 };
 
 /// A bus failure that stops the service. No variant carries an endpoint, a seed or content.
@@ -113,19 +123,21 @@ pub struct BusSettings {
     pub nkey_seed_path: Option<std::path::PathBuf>,
 }
 
-/// A connected, verified bus: the client plus the three result durables.
+/// A connected, verified bus: the client plus the four durables.
 #[derive(Debug)]
 pub struct Bus {
     context: jetstream::Context,
     completed: PullConsumer,
     failed: PullConsumer,
     acknowledged: PullConsumer,
+    sync_requests: PullConsumer,
     connection_lost: watch::Receiver<bool>,
     observer: Option<WatchObserver>,
+    sync_worker: Option<SyncWorker>,
 }
 
 impl Bus {
-    /// Connects and verifies the three durables against the fixed contract of S04.
+    /// Connects and verifies the four durables against the fixed contract.
     ///
     /// # Errors
     ///
@@ -155,9 +167,11 @@ impl Bus {
             completed: open_durable(&context, &ANALYSIS_COMPLETED).await?,
             failed: open_durable(&context, &ANALYSIS_FAILED).await?,
             acknowledged: open_durable(&context, &POLICY_ACKNOWLEDGED).await?,
+            sync_requests: open_durable(&context, &SYNC_REQUESTS).await?,
             context,
             connection_lost,
             observer: None,
+            sync_worker: None,
         })
     }
 
@@ -169,7 +183,14 @@ impl Bus {
         self
     }
 
-    /// Runs the relay, the dispatch loops and the three consumers until `shutdown` is signalled.
+    /// Supervises the worker that runs the accepted sync commands. Without it they stay queued.
+    #[must_use]
+    pub fn with_sync_worker(mut self, worker: SyncWorker) -> Self {
+        self.sync_worker = Some(worker);
+        self
+    }
+
+    /// Runs the relay, the dispatch loops and the four consumers until `shutdown` is signalled.
     ///
     /// Returns `Ok` only after an orderly shutdown. Any task that returns earlier, panics, or a
     /// lost broker connection returns an error so the caller can leave the process not ready.
@@ -188,8 +209,10 @@ impl Bus {
             completed,
             failed,
             acknowledged,
+            sync_requests,
             mut connection_lost,
             observer,
+            sync_worker,
         } = self;
         let mut tasks: JoinSet<Result<(), BusError>> = JoinSet::new();
         tasks.spawn(relay_loop(
@@ -210,6 +233,16 @@ impl Bus {
                     .map_err(|_| BusError::Catalog)
             });
         }
+        if let Some(worker) = sync_worker {
+            let database = database.clone();
+            let shutdown = shutdown.clone();
+            tasks.spawn(async move {
+                worker
+                    .run(database, shutdown)
+                    .await
+                    .map_err(|_| BusError::Catalog)
+            });
+        }
         tasks.spawn(consume(completed, shutdown.clone(), {
             let database = database.clone();
             move |bytes| {
@@ -222,6 +255,13 @@ impl Bus {
             move |bytes| {
                 let database = database.clone();
                 async move { settle_failed(&database, &bytes).await }
+            }
+        }));
+        tasks.spawn(consume(sync_requests, shutdown.clone(), {
+            let database = database.clone();
+            move |bytes| {
+                let database = database.clone();
+                async move { settle_sync_request(&database, &bytes).await }
             }
         }));
         tasks.spawn(consume(acknowledged, shutdown.clone(), {
@@ -409,6 +449,18 @@ async fn settle_acknowledged(database: &Database, bytes: &[u8]) -> Disposition {
         Ok(_) => Disposition::Ack,
         Err(BackupPolicyError::Persistence(_)) => Disposition::Nak,
         Err(_) => Disposition::Term,
+    }
+}
+
+/// Queues the command. The scan runs in [`SyncWorker`], so the acknowledgement never waits for it.
+async fn settle_sync_request(database: &Database, bytes: &[u8]) -> Disposition {
+    match accept_sync_command(database, bytes).await {
+        Ok(_) => Disposition::Ack,
+        Err(SyncCommandError::Persistence(_)) => Disposition::Nak,
+        Err(error) => {
+            tracing::warn!(%error, "a sync command was terminated");
+            Disposition::Term
+        }
     }
 }
 

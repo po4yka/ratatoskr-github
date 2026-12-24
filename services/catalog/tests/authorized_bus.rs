@@ -23,8 +23,8 @@ mod bus_support;
 use bus_support::authorized_broker::AuthorizedBroker;
 use bus_support::{
     ACKNOWLEDGED_SUBJECT, APPLY_SUBJECT, COMPLETED_SUBJECT, EVENTS_STREAM, GITHUB_DURABLES,
-    REQUESTED_SUBJECT, TestResult, eventually, fact_envelope, provision, publish_acked,
-    queue_analysis_request, stored_request,
+    REPORTED_SUBJECT, REQUESTED_SUBJECT, SYNC_SUBJECT, TestResult, eventually, fact_envelope,
+    provision, publish_acked, queue_analysis_request, stored_request,
 };
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000971";
@@ -105,6 +105,36 @@ async fn the_github_identity_relays_and_consumes_what_it_needs_and_is_refused_th
                 && feedback == 1)
                 .then_some(()),
         )
+    })
+    .await?;
+
+    // The sync durable delivers, and the report of its operation is acknowledged. The owner has no
+    // account, so the command needs no GitHub.
+    let command_id = Uuid::now_v7();
+    let operation_id = Uuid::now_v7();
+    let command = serde_json::json!({
+        "command_id": command_id,
+        "command_type": "github.sync.requested.v1",
+        "issued_at": "2026-08-25T00:00:00Z",
+        "producer": "ratatoskr-platform",
+        "aggregate_id": format!("operation:{operation_id}"),
+        "correlation_id": format!("operation:{operation_id}"),
+        "tenant_id": OWNER,
+        "schema_version": 1,
+        "payload": {"mode": "full"},
+    });
+    publish_acked(
+        &context,
+        SYNC_SUBJECT,
+        command_id,
+        serde_json::to_vec(&command)?,
+    )
+    .await?;
+    eventually("the operation report to reach the stream", || async {
+        Ok(events
+            .get_last_raw_message_by_subject(REPORTED_SUBJECT)
+            .await
+            .ok())
     })
     .await?;
 

@@ -4,9 +4,8 @@
 > schema, operator/domain listeners, provider account credential path, repository
 > identity/metadata, snapshots, lists, modes, mutations, watches, desired policy,
 > Edge-authenticated preview/confirmed-action API and the fleet bus (outbox relay
-> and three result consumers) have executable tests. Live consumption of the sync
-> command remains target architecture. The crate layout in section 3, the table
-> names in section 4 and the message names in section 16 are target names:
+> and four consumers) have executable tests. The crate layout in section 3, the
+> table names in section 4 and the message names in section 16 are target names:
 > `Cargo.toml` and `schema.sql` hold the current ones,
 > and `INTERFACES.md` lists the subjects in use.
 
@@ -231,7 +230,7 @@ flowchart TD
 
 Implemented semantics: items strictly newer than the mark are ingested page by page, each page durably recorded with a checkpoint that carries the smallest seen `starred_at` so a resumed run can keep enforcing the ordering proof. Coverage is proven by the first item at or below the mark or by provider exhaustion; only then does the watermark advance - to the oldest ingested timestamp, guarded so it never retreats. A missing or unparsable timestamp and any sequence increase are gaps: the run fails with the reason recorded, nothing from the offending page is kept, and the caller escalates to a full rescan. A baseline-less account defers to a full snapshot.
 
-Triggering is command-driven: the platform scheduler publishes `cmd.github.sync.requested.v1`, the catalog validates the envelope under the platform command grammar, claims it durably in `inbox_events` keyed by the command identity (at-least-once redelivery performs no second effect), and dispatches the payload mode - incremental by default, full for periodic reconciliation. Schedule registration is an operator action through platform's documented mechanism; this service implements no registration API.
+Triggering is command-driven: the platform scheduler publishes `cmd.github.sync.requested.v1`, the catalog validates the envelope and queues it in one transaction with its inbox row (at-least-once redelivery performs no second effect), and one worker then runs the payload mode - incremental by default, full for periodic reconciliation - and reports the Platform operation ([specs/sync-scheduling.md](specs/sync-scheduling.md)). Schedule registration is an operator action through platform's documented mechanism; this service implements no registration API.
 
 Incremental scans discover additions and updates. They do not prove removals.
 

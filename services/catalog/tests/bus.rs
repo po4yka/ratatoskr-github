@@ -358,7 +358,7 @@ async fn a_missing_or_mismatched_durable_refuses_to_start() -> TestResult {
     let _broker = BROKER.lock().await;
     let url = broker_url();
     let client = async_nats::connect(&url).await?;
-    // Two of the three durables exist: the third is missing.
+    // The first two durables exist: the third is missing.
     provision(&client, &GITHUB_DURABLES[..2]).await?;
     let missing = Bus::connect(&settings(&url)).await;
     assert!(

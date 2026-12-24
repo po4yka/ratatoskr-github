@@ -29,6 +29,7 @@ mod provider_mutations;
 pub mod rate_limit;
 mod snapshot;
 mod star_lists;
+mod sync_queue;
 mod telemetry;
 mod watches;
 
@@ -41,10 +42,7 @@ pub use backup_policy::{
     PublicationOutcome, derive_backup_policy, latest_backup_policy_feedback,
     mark_backup_policy_dirty, publish_due_backup_policy, record_backup_policy_acknowledgment,
 };
-pub use commands::{
-    ConsumedSyncCommand, HandledSyncCommand, RequestedSyncMode, SYNC_REQUESTED_TYPE,
-    SyncCommandError, handle_sync_command,
-};
+pub use commands::{AcceptedSyncCommand, SyncCommandError, accept_sync_command};
 pub use config::{
     AdminConfig, ApiConfig, BusConfig, Config, ConfigError, CredentialsConfig, InternalConfig,
     Limits, ProviderConfig, StorageConfig, WatchConfig,
@@ -80,6 +78,7 @@ pub use star_lists::{
     ListMember, StarListSnapshotOutcome, StarListSummary, StarListsError, current_list_members,
     current_star_lists, run_star_list_snapshot,
 };
+pub use sync_queue::{SyncStep, run_next_sync_command};
 pub use telemetry::{TelemetryError, init_telemetry};
 pub use watches::{
     AnalysisDispatch, AnalysisRequestState, RepositoryAnalysisRequestStatus, TerminalFactOutcome,

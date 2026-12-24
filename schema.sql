@@ -549,7 +549,8 @@ create table if not exists github_catalog.outbox_events (
         'github.star.removed.v1',
         'github.backup_policy.changed.v1',
         'evt.knowledge.repository_analysis.requested.v1',
-        'cmd.vault.backup_policy.apply_requested.v1'
+        'cmd.vault.backup_policy.apply_requested.v1',
+        'evt.platform.operation.reported.v1'
     )),
     constraint outbox_payload_is_object check (jsonb_typeof(payload) = 'object'),
     constraint outbox_attempt_count_check check (attempt_count >= 0),
@@ -579,6 +580,23 @@ create table if not exists github_catalog.inbox_events (
         'evt.knowledge.repository_analysis.failed.v1'
     )),
     constraint inbox_payload_is_object check (jsonb_typeof(payload) = 'object')
+);
+
+-- Accepted sync commands that have not reached a terminal report. The inbox row and this row commit
+-- together, so the bus message is acknowledged before the scan and a restart loses no work.
+create table if not exists github_catalog.pending_sync_commands (
+    command_id      uuid primary key,
+    account_id      uuid not null references github_catalog.github_accounts (account_id),
+    -- The Platform operation that every report names.
+    operation_id    uuid not null,
+    mode            text not null check (mode in ('incremental', 'full')),
+    started_at      timestamptz,
+    -- How the star scan ended; null until it did, so a later attempt runs only the lists.
+    stars_succeeded boolean,
+    -- Internal failures so far. Waiting for the rate limit is not a failure.
+    failed_attempts integer not null default 0 check (failed_attempts >= 0),
+    next_attempt_at timestamptz not null default now(),
+    accepted_at     timestamptz not null default now()
 );
 
 -- Replay-safe record of every answered account erasure. The owner is kept only as a digest so the

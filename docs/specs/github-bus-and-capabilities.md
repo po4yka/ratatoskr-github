@@ -19,8 +19,9 @@ Each outbox row stores the complete canonical envelope. The envelope id is the r
 |---|---|---|
 | `evt.knowledge.repository_analysis.requested.v1` | `EventEnvelope`, producer `ratatoskr-github` | the owner |
 | `cmd.vault.backup_policy.apply_requested.v1` | `CommandEnvelope` around `VaultBackupPolicyApplyRequested` | none, because the policy covers the whole catalog |
+| `evt.platform.operation.reported.v1` | `EventEnvelope` around `OperationReported`, producer `ratatoskr-github` ([sync-scheduling](sync-scheduling.md)) | the owner |
 
-- The relay publishes these two subjects only. A row with another subject stops the relay with an error.
+- The relay publishes these three subjects only. A row with another subject stops the relay with an error.
 - The relay looks for work every second, takes up to 32 rows and dispatches up to 64 per tick.
 - `published_at` is set only after the broker acknowledges the publish. The wait for that acknowledgement is 5 s.
 - A failure increments `attempt_count`, stores `last_error` (`publish_failed`, `ack_failed`, `ack_timeout` or `payload_too_large`) and moves `next_attempt_at` forward by an exponential delay of at most 300 s.
@@ -38,20 +39,22 @@ Tests: `services/catalog/tests/bus_health.rs`.
 
 ## Consumed messages
 
-The stream is `ratatoskr_events`. The service verifies three durables at start and never creates one. A missing durable, or one with another configuration, stops the start.
+The service verifies four durables at start and never creates one. A missing durable, or one with another configuration, stops the start.
 
-| Durable | Subject | Producer |
-|---|---|---|
-| `ratatoskr_github_analysis_completed` | `evt.knowledge.repository_analysis.completed.v1` | `ratatoskr-knowledge` |
-| `ratatoskr_github_analysis_failed` | `evt.knowledge.repository_analysis.failed.v1` | `ratatoskr-knowledge` |
-| `ratatoskr_github_policy_acknowledged` | `evt.vault.backup_policy.acknowledged.v1` | `ratatoskr-vault` |
+| Stream | Durable | Subject | Producer |
+|---|---|---|---|
+| `ratatoskr_events` | `ratatoskr_github_analysis_completed` | `evt.knowledge.repository_analysis.completed.v1` | `ratatoskr-knowledge` |
+| `ratatoskr_events` | `ratatoskr_github_analysis_failed` | `evt.knowledge.repository_analysis.failed.v1` | `ratatoskr-knowledge` |
+| `ratatoskr_events` | `ratatoskr_github_policy_acknowledged` | `evt.vault.backup_policy.acknowledged.v1` | `ratatoskr-vault` |
+| `ratatoskr_commands` | `ratatoskr_github_sync_requests` | `cmd.github.sync.requested.v1` | `ratatoskr-platform` |
 
-- The expected configuration is pull, explicit acknowledgement, an ack wait of 30 s, deliver all, and unlimited deliveries.
-- A message is acknowledged only after its outcome is committed. The inbox key is the envelope event id, so a redelivery changes nothing.
+- The expected configuration is pull, explicit acknowledgement, an ack wait of 30 s (300 s for `ratatoskr_github_sync_requests`), deliver all, and unlimited deliveries.
+- A message is acknowledged only after its outcome is committed. The inbox key is the envelope event id or command id, so a redelivery changes nothing.
 - A message that can never be processed is terminated: a broken envelope, a wrong type or producer, or a tenant that differs from the payload owner.
+- A sync command is acknowledged when it is queued. [sync-scheduling](sync-scheduling.md) says what follows.
 - A persistence failure asks for redelivery after 2 s.
 
-Tests: `services/catalog/tests/bus.rs`, `services/catalog/tests/authorized_bus.rs`.
+Tests: `services/catalog/tests/bus.rs`, `services/catalog/tests/sync_bus.rs`, `services/catalog/tests/authorized_bus.rs`.
 
 ## Capabilities
 

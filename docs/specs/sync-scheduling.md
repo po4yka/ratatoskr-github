@@ -1,24 +1,60 @@
 # Sync commands
 
-How a command from Platform's scheduler starts a synchronization. This service owns no scheduler.
-
-`handle_sync_command` is a library function. The running service does not consume the subject yet, so a scheduled command has no effect today.
+How a command from Platform's scheduler starts a synchronization, and what the Platform operation is told. This service owns no scheduler.
 
 ## Command
 
-- Platform publishes `cmd.github.sync.requested.v1`. The envelope type is `github.sync.requested.v1`.
-- The envelope must have `command_type`, `command_id` (a UUID), `tenant_id` in the form `user:<uuid>`, `requested_at`, `operation_id`, `correlation_id`, `idempotency_key` and `payload`.
-- The payload has `account`, the owner reference of a connected account, and an optional `mode`: `incremental` (the default) or `full`.
-- `account` accepts only the old form of an owner reference: 2 to 64 characters from `a-z`, `0-9` and `-`, starting with a letter. An account stored as `user:<uuid>`, which is how the service stores its current owners, is therefore refused today.
-- Any other shape, and an account that is unknown or not connected, is refused with the reason. No row is written and no scan starts.
+- Platform publishes a `CommandEnvelope` around `GitHubSyncRequested` to `cmd.github.sync.requested.v1`. `ratatoskr-contracts` owns both ([github-sync-command](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/github-sync-command.md)).
+- `aggregate_id` is `operation:<uuid>` and names the operation that the reports are about. `tenant_id` is required.
+- The command covers every connected account of the tenant. A user has at most one here, so that is one account.
+- `mode` is `incremental` or `full`. It has no default. A payload without it, with another mode or with another member is refused, so a mistake in a schedule row is visible in its operation.
 
-## Handling
+## Acceptance
 
-- The command id is claimed in the inbox before the scan starts. The same command again is a duplicate: no second scan, no second row. This also holds when the first scan ended with an error, so only a new command repeats the work.
-- When an incremental scan finds an ordering gap, a full snapshot for the same account runs at once as part of the same command. The report names both runs.
-- After the star scan a star-list snapshot runs, also when the star scan paused, failed at GitHub or found a gap. The two outcomes are reported separately, and neither changes the other. Only an internal error, such as a lost database, ends the command before the second scan.
+- The service reads the durable `ratatoskr_github_sync_requests`. [github-bus-and-capabilities](github-bus-and-capabilities.md) has its configuration.
+- One transaction stores the inbox row, the row in `pending_sync_commands` and the first operation report. The message is acknowledged after the commit and before any scan, so a scan is never limited by the acknowledgement wait.
+- The same command id again is a duplicate: no second scan and no second report.
+- A message that is not a valid envelope, that has another producer than `ratatoskr-platform`, or that names no user or no operation, is terminated. It leaves no row and no report.
+- A payload outside the contract, and a user without a connected account, get a `failed` report and no scan.
 
-Tests: `crates/catalog/tests/sync_commands.rs`.
+## Execution
+
+- One worker runs one command at a time, the oldest first. It looks for a due command every second. The service must not run twice against one database.
+- The star scan of the requested mode runs first. When an incremental scan finds an ordering gap, a full snapshot runs in the same command.
+- A star-list snapshot follows, also when the star scan failed. Neither result changes the other.
+- When the rate limit is exhausted, the command waits until the reset and then continues at the next page. A star scan that ended is not repeated.
+- A restart continues the command. The scans resume from their checkpoints.
+- A failure inside the service, such as a failed query, is retried after 30, 60, 120 and 240 seconds. The fifth one ends the command.
+- When the state of the command cannot be stored, the worker stops and the process ends with an error. The command stays queued.
+- A finished command leaves `pending_sync_commands`. Account erasure deletes the commands of the owner.
+
+## Operation reports
+
+Each report is `platform.operation.reported.v1` on `evt.platform.operation.reported.v1`, with the producer `ratatoskr-github` and the tenant of the command. It is stored together with the change that it reports.
+
+| Moment | Status | Stage |
+|---|---|---|
+| The command is accepted | `queued` | none |
+| The star scan starts | `running` | `stars` |
+| The star scan ended | `running` | `star_lists` |
+| The rate limit is exhausted | `running` | `waiting_for_rate_limit` |
+
+| End | Status | Code | Retryable |
+|---|---|---|---|
+| Both scans completed | `succeeded` | none | |
+| Only the star lists completed | `partially_succeeded` | warning `github.sync.stars_failed` | yes |
+| Only the stars completed | `partially_succeeded` | warning `github.sync.star_lists_failed` | yes |
+| GitHub completed neither | `failed` | `github.sync.provider_failed` | yes |
+| The account has no usable token | `failed` | `github.sync.credential_unavailable` | no |
+| Five internal failures | `failed` | `github.sync.internal_error` | yes |
+| The user has no connected account | `failed` | `github.sync.account_not_connected` | no |
+| The payload is not supported | `failed` | `github.sync.command_invalid` | no |
+
+- "Retryable" is the `retryable` member of the error. A warning has no such member; there the column says that a new command can succeed.
+- A token that cannot read the star lists gives `github.sync.star_lists_failed` on every command.
+- A report has no percentage, because GitHub does not say how many pages remain.
+
+Tests: `crates/catalog/tests/sync_commands.rs`, `services/catalog/tests/sync_bus.rs`.
 
 ## Schedules
 
