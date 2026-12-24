@@ -158,6 +158,7 @@ async fn connect_account(
             provider_user_id: 7,
             login: "synthetic-owner".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;

@@ -34,9 +34,14 @@ pub enum OperatorCommand {
     Serve,
     /// Validate process configuration and exit.
     CheckConfig,
+    /// Read one PAT from standard input and create the account of a Ratatoskr user.
+    ConnectPat {
+        /// UUID of the Ratatoskr user.
+        user_id: String,
+    },
     /// Read one replacement PAT from standard input for an account UUID.
     ReconnectPat {
-        /// Catalog account awaiting reauthorization.
+        /// Catalog account that takes the new token.
         account_id: String,
     },
     /// Import one temporary source using a non-secret source label and map path.
@@ -96,6 +101,12 @@ where
     match command.as_deref() {
         None => Ok(OperatorCommand::Serve),
         Some("check-config") if remaining.is_empty() => Ok(OperatorCommand::CheckConfig),
+        Some("connect-pat") if remaining.len() == 1 => Ok(OperatorCommand::ConnectPat {
+            user_id: remaining
+                .into_iter()
+                .next()
+                .ok_or(OperatorCommandError::InvalidArguments)?,
+        }),
         Some("reconnect-pat") if remaining.len() == 1 => Ok(OperatorCommand::ReconnectPat {
             account_id: remaining
                 .into_iter()
@@ -109,7 +120,9 @@ where
         Some("cutover-readiness") => parse_source_id(&remaining, |source_id| {
             OperatorCommand::CutoverReadiness { source_id }
         }),
-        Some("check-config" | "reconnect-pat") => Err(OperatorCommandError::InvalidArguments),
+        Some("check-config" | "connect-pat" | "reconnect-pat") => {
+            Err(OperatorCommandError::InvalidArguments)
+        }
         Some(_) => Err(OperatorCommandError::UnknownCommand),
     }
 }

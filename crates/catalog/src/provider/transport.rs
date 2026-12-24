@@ -7,6 +7,9 @@ use super::{ProviderError, ReqwestGithubApi};
 /// Longest wait to establish a provider connection; fixed, not configurable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The client name on every request. GitHub rejects a request without a `User-Agent`.
+const USER_AGENT: &str = concat!("ratatoskr-github-catalog/", env!("CARGO_PKG_VERSION"));
+
 /// Default longest wait for one whole provider exchange.
 const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -38,6 +41,7 @@ fn client(total: Duration) -> Result<reqwest::Client, ProviderError> {
         Err(_) => builder.tls_backend_preconfigured(()),
     };
     builder
+        .user_agent(USER_AGENT)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(total)

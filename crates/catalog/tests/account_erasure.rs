@@ -59,6 +59,7 @@ async fn github_owner_erasure_revokes_matching_grant_then_removes_all_owner_stat
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
         &oauth_app,
     )
@@ -182,6 +183,7 @@ async fn pat_erasure_does_not_call_github_oauth_grant_revocation()
             provider_user_id: 43,
             login: "pat-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -261,6 +263,7 @@ async fn failed_oauth_grant_revocation_reports_incomplete_after_local_erasure()
             provider_user_id: 44,
             login: "failed-revocation-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
         &oauth_app,
     )
@@ -351,6 +354,7 @@ async fn oauth_fixture(provider_user_id: i64) -> Result<OAuthFixture, Box<dyn st
             provider_user_id,
             login: format!("login-{provider_user_id}"),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
         &app,
     )

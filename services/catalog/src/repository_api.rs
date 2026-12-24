@@ -17,8 +17,8 @@ use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
 use ratatoskr_github_catalog::{
     AliasKind, AppliedOutcome, CredentialKey, Database, MutationContext, MutationError,
     MutationRequest, MutationSource, MutationStatus, ObserveError, ProviderAccess, RefusalReason,
-    RepositoryRef, TrackOutcome, execute_mutation, load_active_pat, record_alias,
-    record_fresh_repository, track_repository, upsert_repository,
+    RepositoryRef, TrackOutcome, allows_star_write, execute_mutation, load_active_pat,
+    record_alias, record_fresh_repository, track_repository, upsert_repository,
 };
 use ratatoskr_github_contracts::{
     GitHubAccountRef, GitHubRepositoryNumericId, GitHubRepositoryUrl, RepositoryActionCapability,
@@ -128,16 +128,15 @@ async fn preview(
     let (owner, name) = repository_parts(&request.repository_url)?;
     let account = eligible_account(&state, user_id).await?;
     let credential = match (&account, &state.credential_key) {
-        (Some((account_id, _)), Some(key)) => load_active_pat(&state.database, *account_id, key)
+        (Some(account), Some(key)) => load_active_pat(&state.database, account.account_id, key)
             .await
             .ok(),
         _ => None,
     };
-    let token_ref = TokenRef::from_label(
-        account
-            .as_ref()
-            .map_or_else(|| format!("anonymous:{user_id}"), |(id, _)| id.to_string()),
-    );
+    let token_ref = TokenRef::from_label(account.as_ref().map_or_else(
+        || format!("anonymous:{user_id}"),
+        |account| account.account_id.to_string(),
+    ));
     state
         .ledger
         .acquire(&token_ref)
@@ -167,8 +166,8 @@ async fn preview(
         return Err(ApiFault::NotFound);
     }
     let star_account = account
-        .filter(|(_, scopes)| star_scope(scopes) && credential.is_some())
-        .map(|(id, _)| id);
+        .filter(|account| account.may_star && credential.is_some())
+        .map(|account| account.account_id);
     map_preview(&fresh.body, star_account).map(Json)
 }
 
@@ -444,16 +443,15 @@ async fn fetch_action_metadata(
 ) -> Result<Result<FetchedMetadata, RepositoryActionResult>, ApiFault> {
     let account = eligible_account(state, user_id).await?;
     let credential = match (&account, &state.credential_key) {
-        (Some((account_id, _)), Some(key)) => load_active_pat(&state.database, *account_id, key)
+        (Some(account), Some(key)) => load_active_pat(&state.database, account.account_id, key)
             .await
             .ok(),
         _ => None,
     };
-    let token_ref = TokenRef::from_label(
-        account
-            .as_ref()
-            .map_or_else(|| format!("anonymous:{user_id}"), |(id, _)| id.to_string()),
-    );
+    let token_ref = TokenRef::from_label(account.as_ref().map_or_else(
+        || format!("anonymous:{user_id}"),
+        |account| account.account_id.to_string(),
+    ));
     if state.ledger.acquire(&token_ref).is_err() {
         return Ok(Err(metadata_provider_failure(request.mode)));
     }
@@ -560,8 +558,8 @@ async fn star_refusal(
     request: &RepositoryActionRequest,
 ) -> Result<Option<RepositoryActionRefusalReason>, ApiFault> {
     let account_id = star_account_id(request)?;
-    let account = sqlx::query_as::<_, (String, Vec<String>)>(
-        "select status, granted_scopes
+    let account = sqlx::query_as::<_, (String, Vec<String>, Vec<String>)>(
+        "select status, granted_scopes, unverified_permissions
          from github_catalog.github_accounts
          where account_id = $1 and owner_ref = $2",
     )
@@ -570,13 +568,13 @@ async fn star_refusal(
     .fetch_optional(state.database.pool())
     .await
     .map_err(|_| ApiFault::Persistence)?;
-    let Some((status, scopes)) = account else {
+    let Some((status, granted, unverified)) = account else {
         return Ok(Some(RepositoryActionRefusalReason::NotAuthorized));
     };
     if status != "connected" {
         return Ok(Some(RepositoryActionRefusalReason::AccountRequired));
     }
-    if !star_scope(&scopes) {
+    if !allows_star_write(&granted, &unverified) {
         return Ok(Some(RepositoryActionRefusalReason::ScopeMissing));
     }
     if state.credential_key.is_none() {
@@ -606,13 +604,19 @@ fn refused_star_result(reason: RepositoryActionRefusalReason) -> RepositoryActio
     )
 }
 
+/// The one connected account of a user, and whether its token may star.
+struct EligibleAccount {
+    account_id: Uuid,
+    may_star: bool,
+}
+
 async fn eligible_account(
     state: &RepositoryApiState,
     user_id: Uuid,
-) -> Result<Option<(Uuid, Vec<String>)>, ApiFault> {
+) -> Result<Option<EligibleAccount>, ApiFault> {
     let owner_ref = format!("user:{user_id}");
-    let accounts = sqlx::query_as::<_, (Uuid, Vec<String>)>(
-        "select account_id, granted_scopes
+    let accounts = sqlx::query_as::<_, (Uuid, Vec<String>, Vec<String>)>(
+        "select account_id, granted_scopes, unverified_permissions
          from github_catalog.github_accounts
          where owner_ref = $1 and status = 'connected'
          order by account_id",
@@ -622,7 +626,10 @@ async fn eligible_account(
     .await
     .map_err(|_| ApiFault::Persistence)?;
     Ok(match accounts.as_slice() {
-        [account] => Some(account.clone()),
+        [(account_id, granted, unverified)] => Some(EligibleAccount {
+            account_id: *account_id,
+            may_star: allows_star_write(granted, unverified),
+        }),
         _ => None,
     })
 }
@@ -694,12 +701,6 @@ fn repository_parts(url: &GitHubRepositoryUrl) -> Result<(&str, &str), ApiFault>
         .strip_prefix("https://github.com/")
         .and_then(|value| value.split_once('/'))
         .ok_or(ApiFault::InvalidRequest)
-}
-
-fn star_scope(scopes: &[String]) -> bool {
-    scopes
-        .iter()
-        .any(|scope| scope == "repo" || scope == "public_repo")
 }
 
 async fn no_store(request: axum::extract::Request, next: Next) -> Response {

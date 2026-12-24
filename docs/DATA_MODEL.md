@@ -2,7 +2,7 @@
 
 ## Owned schema: `github_catalog.*`
 
-- `github_accounts` with granted scopes and status, and encrypted `github_account_credentials`. Rate-limit state is held in memory.
+- `github_accounts` with status and the granted, missing and unverified permissions, and encrypted `github_account_credentials`. Rate-limit state is held in memory.
 - `repositories`, `repository_aliases` (with live/superseded status and redirect targets), owner/visibility/metadata revisions.
 - `repository_metadata`, one current projection plus conditional-request validator, and `repository_metadata_revisions`, raw observed bodies pruned to a bounded recent window.
 - `repository_readme_blobs`, the exact README bytes under their SHA-256 digest.

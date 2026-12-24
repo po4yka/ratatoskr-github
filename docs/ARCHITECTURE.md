@@ -127,7 +127,7 @@ If only a URL is initially known, the record remains provisional until resolved 
 
 ### 4.2. Account identity
 
-An internal Ratatoskr user may connect one or more GitHub accounts. GitHub login is an alias; GitHub numeric user ID is the stable provider identity.
+An internal Ratatoskr user connects one GitHub account. GitHub login is an alias; GitHub numeric user ID is the stable provider identity.
 
 Account records retain:
 

@@ -28,7 +28,7 @@ Errors use the shared error envelope:
 - The URL must be exactly `https://github.com/<owner>/<repository>`. Credentials, a port, a query, a fragment, or a path to issues, pull requests, a tree, a blob or a release are refused before provider contact.
 - The request uses the user's account when exactly one is connected. Otherwise it is anonymous. Both take a unit of the shared rate budget.
 - The answer has the numeric id, the full name, the canonical URL, the description, the star count, the primary language, the account reference `github-account:<uuid>` and the available actions.
-- `star` is offered only when a connected account with a usable token has the scope `repo` or `public_repo`.
+- `star` is offered only when a connected account with a usable token may star: the classic scope `repo` or `public_repo`, or the permission `starring:write` as granted or unverified.
 - A repository whose name differs from the requested one (a rename) is reported as not found.
 - A preview writes nothing: no metadata, mode, policy or provider change.
 
@@ -41,7 +41,7 @@ Errors use the shared error envelope:
 - `star` is also refused before provider contact for these accounts:
   - an account of another user or an unknown one. The answer says only that it is not authorized, and shows no detail of the account;
   - a disconnected account, or a service without a credential key;
-  - an account without the required scope.
+  - an account whose token is known to lack the permission.
 - A target whose numeric id or name no longer matches is refused as changed, and no later step runs.
 - `metadata` and `track` never star the repository.
 

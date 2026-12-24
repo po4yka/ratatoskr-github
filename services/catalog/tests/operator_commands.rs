@@ -8,7 +8,7 @@ use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{Config, VerifiedGithubAccount, register_pat};
 use secrecy::SecretString;
 use uuid::Uuid;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -127,6 +127,32 @@ async fn database_with_imported_account()
     Ok((database, database_url, account_id))
 }
 
+/// Answers the read-only permission probes of a fine-grained token that may read stars, may not
+/// reach the native lists, and sees no private repository.
+async fn mount_permission_probes(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .and(query_param("visibility", "private"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"data":{"viewer":{"lists":null}},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by personal access token"}]}"#,
+        ))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
 async fn mount_identity(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/user"))
@@ -148,6 +174,7 @@ async fn mount_identity(server: &MockServer) {
 async fn reconnect_pat_verifies_the_pat_against_the_configured_provider_origin() -> TestResult {
     let provider = MockServer::start().await;
     mount_identity(&provider).await;
+    mount_permission_probes(&provider).await;
     let (database, database_url, account_id) = database_with_imported_account().await?;
 
     let output = run_operator_command(
@@ -218,6 +245,7 @@ async fn shadow_legacy_snapshots_through_the_configured_provider_origin() -> Tes
             provider_user_id: 4242,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
+            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
         },
     )
     .await?;
@@ -236,5 +264,135 @@ async fn shadow_legacy_snapshots_through_the_configured_provider_origin() -> Tes
     );
     provider.verify().await;
     database.cleanup().await?;
+    Ok(())
+}
+
+const USER_ID: &str = "018f0000-0000-7000-8000-000000000e02";
+
+/// A disposable database without any account, and the URL the process reaches it by.
+async fn empty_database() -> Result<(TestDatabase, String), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let database_name: String = sqlx::query_scalar("select current_database()")
+        .fetch_one(database.database.pool())
+        .await?;
+    let database_url = test_database_url(&database_name)?;
+    Ok((database, database_url))
+}
+
+/// A fine-grained token: GitHub answers `GET /user` without the header `x-oauth-scopes`.
+async fn mount_fine_grained_identity(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(header(
+            "authorization",
+            format!("Bearer {REPLACEMENT_PAT}").as_str(),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"id": 4242, "login": "verified-login"}"#),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_pat_creates_the_account_and_reports_its_permissions() -> TestResult {
+    let provider = MockServer::start().await;
+    mount_fine_grained_identity(&provider).await;
+    mount_permission_probes(&provider).await;
+    let (database, database_url) = empty_database().await?;
+
+    let output = run_operator_command(
+        &["connect-pat", USER_ID],
+        &database_url,
+        &provider.uri(),
+        REPLACEMENT_PAT,
+    )?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "connect-pat failed: {stderr}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        !stdout.contains(REPLACEMENT_PAT) && !stderr.contains(REPLACEMENT_PAT),
+        "the token must not be printed"
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout)?;
+    let stored: (Uuid, String, String, i64) = sqlx::query_as(
+        "select account_id, owner_ref, status, provider_user_id
+         from github_catalog.github_accounts",
+    )
+    .fetch_one(database.database.pool())
+    .await?;
+    assert_eq!(stored.1, format!("user:{USER_ID}"));
+    assert_eq!(stored.2, "connected");
+    assert_eq!(stored.3, 4242);
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "account_id": stored.0,
+            "github_user_id": 4242,
+            "github_login": "verified-login",
+            "granted": ["starring:read"],
+            "missing": ["lists:read", "lists:write"],
+            "unverified": ["starring:write", "private_metadata:read"],
+        })
+    );
+    provider.verify().await;
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_pat_sends_an_existing_account_to_reconnect_pat() -> TestResult {
+    let provider = MockServer::start().await;
+    let (database, database_url, account_id) = database_with_imported_account().await?;
+
+    let output = run_operator_command(
+        &["connect-pat", "018f0000-0000-7000-8000-000000000e01"],
+        &database_url,
+        &provider.uri(),
+        REPLACEMENT_PAT,
+    )?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success(), "a second account was created");
+    assert!(
+        stderr.contains(&format!("reconnect-pat {account_id}")),
+        "the diagnostic names the command to run: {stderr}"
+    );
+    assert_eq!(
+        provider.received_requests().await.map(|sent| sent.len()),
+        Some(0),
+        "an existing account is refused before GitHub sees the token"
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[test]
+fn connect_pat_refuses_a_token_on_the_command_line() -> TestResult {
+    let supplied = "synthetic-pat-must-not-be-accepted";
+    for arguments in [
+        vec!["connect-pat", supplied],
+        vec!["connect-pat", USER_ID, supplied],
+        vec!["connect-pat", USER_ID, "--token", supplied],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
+            .args(&arguments)
+            .stdin(Stdio::null())
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "a token argument was accepted");
+        assert!(!stderr.contains(supplied), "the diagnostic echoed a token");
+    }
+    let malformed = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
+        .args(["connect-pat", supplied])
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(
+        String::from_utf8(malformed.stderr)?.contains("identifier is invalid"),
+        "connect-pat must be a known command that refuses a malformed identifier"
+    );
     Ok(())
 }

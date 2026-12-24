@@ -638,3 +638,67 @@ async fn unstar_follows_the_same_idempotent_contract_as_star()
     database.cleanup().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_refused_star_turns_an_unverified_permission_into_a_missing_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let server = MockServer::start().await;
+    mount_node_id_lookup(&server).await?;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("addStar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": { "addStar": null },
+            "errors": [{
+                "type": "FORBIDDEN",
+                "message": "Resource not accessible by personal access token"
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let gateway = ReqwestGithubApi::for_base_url(&server.uri())?;
+    let ledger = RateLimitLedger::new();
+    let token = TokenRef::from_label("fine-grained");
+    let account_id = seed_account(&database.database, "fine-grained", &["starring:read"]).await?;
+    sqlx::query(
+        "update github_catalog.github_accounts
+         set unverified_permissions = '{starring:write}' where account_id = $1",
+    )
+    .bind(account_id)
+    .execute(database.database.pool())
+    .await?;
+    let context = context_for(account_id);
+
+    for (key, expected_failure) in [("first", true), ("second", false)] {
+        let outcome = execute_mutation(
+            &database.database,
+            &gateway,
+            &ledger,
+            &token,
+            Some("token-value"),
+            &context,
+            star_request(key),
+        )
+        .await?;
+        if expected_failure {
+            assert!(
+                matches!(outcome.status, MutationStatus::Failed { .. }),
+                "GitHub sees the first star: {outcome:?}"
+            );
+        } else {
+            assert_eq!(
+                outcome.status,
+                MutationStatus::Rejected {
+                    reason: ratatoskr_github_catalog::RefusalReason::MissingScope
+                },
+                "the second star is refused before provider contact"
+            );
+        }
+    }
+
+    server.verify().await;
+    database.cleanup().await?;
+    Ok(())
+}

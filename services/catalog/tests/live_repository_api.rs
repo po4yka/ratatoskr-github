@@ -44,7 +44,13 @@ async fn real_service_serves_preview_and_partial_action_against_fake_provider()
         &ratatoskr_github_catalog::VerifiedGithubAccount {
             provider_user_id: 71,
             login: "synthetic-live-owner".to_owned(),
-            granted_scopes: vec!["repo".to_owned()],
+            // A fine-grained token: it names no scopes, and only a write proves the star permission.
+            granted_scopes: Vec::new(),
+            permissions: ratatoskr_github_catalog::TokenPermissions {
+                granted: vec![ratatoskr_github_catalog::TokenPermission::StarringRead],
+                missing: Vec::new(),
+                unverified: vec![ratatoskr_github_catalog::TokenPermission::StarringWrite],
+            },
         },
     )
     .await?;
