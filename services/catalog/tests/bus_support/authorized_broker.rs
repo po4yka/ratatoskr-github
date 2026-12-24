@@ -18,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use ratatoskr_github_catalog_service::bus::BusSettings;
 use uuid::Uuid;
 
 const FRAGMENT: &str = "deploy/nats/identity.conf";
@@ -181,6 +182,14 @@ impl AuthorizedBroker {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
+    }
+
+    /// How the service connects as the GitHub identity.
+    pub fn github_settings(&self) -> BusSettings {
+        BusSettings {
+            url: self.url(),
+            nkey_seed_path: Some(self.github_seed.clone()),
+        }
     }
 
     pub fn url(&self) -> String {

@@ -4,20 +4,23 @@
 //! Process boundary for Ratatoskr GitHub Catalog.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use axum::Json;
 use axum::Router;
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
+use ratatoskr_github_catalog::{Database, PersistenceError, messaging};
+use ratatoskr_service_runtime::{ComponentState, Readiness};
 
 pub mod bus;
+mod consumers;
 pub mod observer;
 mod readme_blobs;
 mod reads;
-mod relay;
 mod repository_action_attempts;
 mod repository_api;
 pub mod sync_worker;
@@ -27,7 +30,6 @@ pub use repository_api::{RepositoryApiState, domain_router};
 const STARTING: u8 = 0;
 const READY: u8 = 1;
 const DRAINING: u8 = 2;
-const FAILED: u8 = 3;
 
 /// A bounded, non-secret operator command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,20 +105,10 @@ where
     }
 }
 
-/// What the outbox relay reports: its health and the counters behind `/metrics`.
-#[derive(Debug)]
-struct PublisherHealth {
-    healthy: AtomicBool,
-    published: AtomicU64,
-    failed: AtomicU64,
-    undeliverable_payload_too_large: AtomicU64,
-}
-
 /// Shared process lifecycle used by readiness checks.
 #[derive(Debug, Clone)]
 pub struct Lifecycle {
     state: Arc<AtomicU8>,
-    publisher: Arc<PublisherHealth>,
 }
 
 impl Lifecycle {
@@ -125,39 +117,10 @@ impl Lifecycle {
     pub fn starting() -> Self {
         Self {
             state: Arc::new(AtomicU8::new(STARTING)),
-            publisher: Arc::new(PublisherHealth {
-                healthy: AtomicBool::new(true),
-                published: AtomicU64::new(0),
-                failed: AtomicU64::new(0),
-                undeliverable_payload_too_large: AtomicU64::new(0),
-            }),
         }
     }
 
-    /// Sets the `bus_publish` readiness check fed by the outbox relay (XR-021 CONTRACTS.md
-    /// R2-03). An unhealthy publisher only flips readiness; it never stops the relay.
-    pub fn set_publisher_healthy(&self, healthy: bool) {
-        self.publisher.healthy.store(healthy, Ordering::Release);
-    }
-
-    /// Counts one relay publication attempt by its outcome.
-    pub fn record_publication(&self, published: bool) {
-        let counter = if published {
-            &self.publisher.published
-        } else {
-            &self.publisher.failed
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Counts one outbox row classed undeliverable because it exceeds the broker payload limit.
-    pub fn record_undeliverable_payload_too_large(&self) {
-        self.publisher
-            .undeliverable_payload_too_large
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Marks storage startup complete.
+    /// Marks the startup complete.
     pub fn mark_ready(&self) {
         self.state.store(READY, Ordering::Release);
     }
@@ -167,30 +130,48 @@ impl Lifecycle {
         self.state.store(DRAINING, Ordering::Release);
     }
 
-    /// Makes readiness fail because a supervised dependency stopped before an orderly shutdown.
-    pub fn mark_failed(&self) {
-        self.state.store(FAILED, Ordering::Release);
-    }
-
-    /// Reports whether startup has completed, drain has not begun, and the relay can publish.
+    /// Reports whether startup has completed and drain has not begun.
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.state.load(Ordering::Acquire) == READY && self.publisher_healthy()
+        self.state.load(Ordering::Acquire) == READY
+    }
+}
+
+/// What the operator routes report.
+#[derive(Debug, Clone)]
+pub struct OperatorState {
+    lifecycle: Lifecycle,
+    database: Database,
+    bus: Option<Readiness>,
+}
+
+impl OperatorState {
+    /// The state of a service without a bus.
+    #[must_use]
+    pub const fn new(lifecycle: Lifecycle, database: Database) -> Self {
+        Self {
+            lifecycle,
+            database,
+            bus: None,
+        }
     }
 
-    fn publisher_healthy(&self) -> bool {
-        self.publisher.healthy.load(Ordering::Acquire)
+    /// Requires every component of `bus` for readiness.
+    #[must_use]
+    pub fn with_bus(mut self, bus: Readiness) -> Self {
+        self.bus = Some(bus);
+        self
     }
 }
 
 /// Builds the loopback operator router.
-pub fn admin_router(lifecycle: Lifecycle) -> Router {
+pub fn admin_router(state: OperatorState) -> Router {
     Router::new()
         .route("/live", get(live))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))
         .route("/version", get(version))
-        .with_state(lifecycle)
+        .with_state(state)
         .layer(middleware::from_fn(no_store))
 }
 
@@ -198,16 +179,21 @@ async fn live() -> StatusCode {
     StatusCode::OK
 }
 
-/// The readiness answer: the status and the checks that are failing, so an operator sees the
-/// failing publisher instead of a bare 503.
-async fn ready(
-    axum::extract::State(lifecycle): axum::extract::State<Lifecycle>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let mut failing = Vec::new();
-    if !lifecycle.publisher_healthy() {
-        failing.push("bus_publish");
-    }
-    let status = if lifecycle.is_ready() {
+/// The readiness answer: the status, and each component of the bus that is down with its fixed
+/// reason, so an operator sees what fails instead of a bare 503.
+async fn ready(State(state): State<OperatorState>) -> (StatusCode, Json<serde_json::Value>) {
+    let bus_ready = state.bus.as_ref().is_none_or(Readiness::is_ready);
+    let failing: Vec<String> = state
+        .bus
+        .as_ref()
+        .map_or_default(Readiness::components)
+        .into_iter()
+        .filter_map(|(name, state)| match state {
+            ComponentState::Down(reason) => Some(format!("{name}: {reason}")),
+            _ => None,
+        })
+        .collect();
+    let status = if state.lifecycle.is_ready() && bus_ready {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -218,22 +204,34 @@ async fn ready(
     )
 }
 
-async fn metrics(axum::extract::State(lifecycle): axum::extract::State<Lifecycle>) -> String {
-    let publisher = &lifecycle.publisher;
-    format!(
-        "# TYPE github_catalog_process_info gauge\n\
-         github_catalog_process_info 1\n\
-         # TYPE github_catalog_outbox_publications_total counter\n\
-         github_catalog_outbox_publications_total{{outcome=\"published\"}} {}\n\
-         github_catalog_outbox_publications_total{{outcome=\"failed\"}} {}\n\
-         # TYPE github_catalog_outbox_undeliverable_total counter\n\
-         github_catalog_outbox_undeliverable_total{{class=\"payload_too_large\"}} {}\n",
-        publisher.published.load(Ordering::Relaxed),
-        publisher.failed.load(Ordering::Relaxed),
-        publisher
-            .undeliverable_payload_too_large
-            .load(Ordering::Relaxed),
-    )
+async fn metrics(State(state): State<OperatorState>) -> String {
+    let mut output =
+        "# TYPE github_catalog_process_info gauge\ngithub_catalog_process_info 1\n".to_owned();
+    match undeliverable(&state.database).await {
+        Ok(count) => {
+            output.push_str("# TYPE github_catalog_outbox_undeliverable gauge\n");
+            output.push_str("github_catalog_outbox_undeliverable ");
+            output.push_str(&count.to_string());
+            output.push('\n');
+        }
+        // No line is better than a wrong number.
+        Err(error) => tracing::warn!(%error, "the outbox could not be counted"),
+    }
+    output
+}
+
+/// How many messages will never be published, because the broker cannot take them.
+async fn undeliverable(database: &Database) -> Result<i64, PersistenceError> {
+    let mut connection = database
+        .pool()
+        .acquire()
+        .await
+        .map_err(PersistenceError::Query)?;
+    let stats = messaging::outbox()?
+        .stats(&mut connection)
+        .await
+        .map_err(PersistenceError::Query)?;
+    Ok(stats.undeliverable)
 }
 
 async fn version() -> &'static str {

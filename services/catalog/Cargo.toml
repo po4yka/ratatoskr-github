@@ -18,13 +18,13 @@ path = "src/main.rs"
 [dependencies]
 async-nats.workspace = true
 axum.workspace = true
-futures-util.workspace = true
 ratatoskr-backup-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-error-contracts.workspace = true
 ratatoskr-github-catalog.workspace = true
 ratatoskr-github-contracts.workspace = true
 ratatoskr-identifiers.workspace = true
+ratatoskr-service-runtime.workspace = true
 secrecy.workspace = true
 sha2.workspace = true
 subtle.workspace = true
@@ -34,10 +34,12 @@ sqlx.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 http-body-util.workspace = true
 nkeys.workspace = true
 ratatoskr-github-catalog = { workspace = true, features = ["test-support"] }

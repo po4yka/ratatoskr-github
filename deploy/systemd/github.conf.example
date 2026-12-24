@@ -22,7 +22,7 @@ RATATOSKR__CREDENTIALS__ENCRYPTION_KEY_HEX=CHANGE-ME
 RATATOSKR__CREDENTIALS__KEY_VERSION=key-1
 
 # The fleet bus. Without a URL the service queues outbox rows and observes nothing: no analysis request, policy command or result consumer runs.
-# Edge provisions the four durables this service consumes; start Edge first.
+# Edge provisions the four durables this service consumes. Until they exist, the service serves but is not ready.
 RATATOSKR__BUS__URL=nats://127.0.0.1:4222
 # Absolute path of the nkey seed (SECRET, read at runtime, never logged). Required for tls://.
 RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/github.nkey

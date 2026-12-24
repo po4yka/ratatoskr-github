@@ -31,7 +31,7 @@ async fn published_policy_is_a_vault_apply_command_envelope() {
     );
 
     let (message_id, subject, payload): (Uuid, String, serde_json::Value) =
-        sqlx::query_as("select message_id, subject, payload from github_catalog.outbox_events")
+        sqlx::query_as("select message_id, subject, payload from github_catalog.outbox")
             .fetch_one(fixture.database.pool())
             .await
             .expect("outbox row");

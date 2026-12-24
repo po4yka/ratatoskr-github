@@ -68,7 +68,7 @@ async fn a_refused_token_disconnects_the_account_and_the_next_preview_works_with
     let refused = router.clone().oneshot(preview()?).await?;
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     let (status, notifications): (String, i64) = sqlx::query_as(
-        "select status, (select count(*) from github_catalog.outbox_events
+        "select status, (select count(*) from github_catalog.outbox
                          where subject = 'evt.platform.notification.raised.v1')
          from github_catalog.github_accounts",
     )

@@ -8,10 +8,10 @@ use ratatoskr_event_envelope::{CommandEnvelope, CommandPayload as _};
 use ratatoskr_github_contracts::{GitHubSyncMode, GitHubSyncRequested};
 use ratatoskr_identifiers::OperationId;
 use ratatoskr_operation_contracts::OperationStatus;
-use serde_json::Value;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::database::{Database, PersistenceError};
+use crate::database::PersistenceError;
 use crate::envelopes::{EnvelopeBuildError, Report, enqueue_operation_report};
 
 /// The only producer of the command.
@@ -22,8 +22,6 @@ const PRODUCER: &str = "ratatoskr-platform";
 pub enum AcceptedSyncCommand {
     /// The command waits for [`crate::run_next_sync_command`].
     Queued,
-    /// The command id is already recorded; nothing changed.
-    Duplicate,
     /// The command cannot run. Its operation was reported as failed.
     Refused,
 }
@@ -51,7 +49,6 @@ impl From<EnvelopeBuildError> for SyncCommandError {
 
 /// The members that every refusal and every report needs.
 struct Request {
-    raw: Value,
     command_id: Uuid,
     operation_id: Uuid,
     owner_ref: String,
@@ -62,44 +59,23 @@ struct Request {
 /// Validates one delivered command and queues it, or reports its operation as failed.
 ///
 /// The owner in the envelope decides the account, because an owner has at most one. Everything
-/// commits together, so the caller may acknowledge the delivery as soon as this returns.
+/// happens in the transaction of the caller, which also holds the inbox row of the message.
 ///
 /// # Errors
 ///
 /// Returns [`SyncCommandError::Invalid`] when the envelope is unusable and no row was written, and
 /// another [`SyncCommandError`] when the command could not be stored.
 pub async fn accept_sync_command(
-    database: &Database,
+    connection: &mut PgConnection,
     envelope: &[u8],
 ) -> Result<AcceptedSyncCommand, SyncCommandError> {
     let command = parse(envelope)?;
-    let mut transaction = database
-        .pool()
-        .begin()
-        .await
-        .map_err(PersistenceError::Query)?;
-    let claimed = sqlx::query(
-        "insert into github_catalog.inbox_events (message_id, subject, payload, consumed_at)
-         values ($1, $2, $3, now())
-         on conflict (message_id) do nothing",
-    )
-    .bind(command.command_id)
-    .bind(GitHubSyncRequested::COMMAND_TYPE)
-    .bind(&command.raw)
-    .execute(&mut *transaction)
-    .await
-    .map_err(PersistenceError::Query)?
-    .rows_affected();
-    if claimed == 0 {
-        return Ok(AcceptedSyncCommand::Duplicate);
-    }
-
     let account: Option<(Uuid, String)> = sqlx::query_as(
         "select account_id, status from github_catalog.github_accounts
          where owner_ref = $1 and status <> 'revoked'",
     )
     .bind(&command.owner_ref)
-    .fetch_optional(&mut *transaction)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(PersistenceError::Query)?;
     let (accepted, report) = match (command.mode, account) {
@@ -119,7 +95,7 @@ pub async fn accept_sync_command(
             .bind(account_id)
             .bind(command.operation_id)
             .bind(mode)
-            .execute(&mut *transaction)
+            .execute(&mut *connection)
             .await
             .map_err(PersistenceError::Query)?;
             (
@@ -128,17 +104,7 @@ pub async fn accept_sync_command(
             )
         }
     };
-    enqueue_operation_report(
-        &mut transaction,
-        &command.owner_ref,
-        command.operation_id,
-        report,
-    )
-    .await?;
-    transaction
-        .commit()
-        .await
-        .map_err(PersistenceError::Query)?;
+    enqueue_operation_report(connection, &command.owner_ref, command.operation_id, report).await?;
     Ok(accepted)
 }
 
@@ -156,10 +122,7 @@ fn parse(bytes: &[u8]) -> Result<Request, SyncCommandError> {
     let tenant = envelope
         .tenant_id
         .ok_or(SyncCommandError::Invalid("tenant_id is missing"))?;
-    let raw = serde_json::from_slice(bytes)
-        .map_err(|_| SyncCommandError::Invalid("the envelope is not valid JSON"))?;
     Ok(Request {
-        raw,
         command_id: envelope.command_id.0,
         operation_id: operation.0,
         owner_ref: tenant.to_string(),

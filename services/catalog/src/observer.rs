@@ -9,7 +9,7 @@ use ratatoskr_github_catalog::{
     record_observation_attempt, select_watched_repositories,
 };
 use time::OffsetDateTime;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// Budget label every observer request is accounted under: the observer is unauthenticated.
 pub const OBSERVER_TOKEN_LABEL: &str = "watch-observer";
@@ -125,32 +125,32 @@ impl WatchObserver {
         Ok(pass)
     }
 
-    /// Runs a pass every interval until `shutdown` is signalled.
+    /// Runs a pass every interval until `shutdown` is cancelled.
     ///
     /// # Errors
     ///
     /// Returns [`ObserverError`] when a pass cannot select its repositories.
     pub async fn run(
-        self,
-        database: Database,
-        mut shutdown: watch::Receiver<bool>,
+        &self,
+        database: &Database,
+        shutdown: &CancellationToken,
     ) -> Result<(), ObserverError> {
         let first_pass = tokio::time::Instant::now() + self.interval.min(FIRST_PASS_DELAY);
         let mut ticker = tokio::time::interval_at(first_pass, self.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            // cancel-safe: Interval::tick and watch::Receiver::wait_for retain no partial work.
+            // cancel-safe: Interval::tick and CancellationToken::cancelled retain no partial work.
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
+                () = shutdown.cancelled() => return Ok(()),
                 _ = ticker.tick() => {}
             }
             // A pass is a series of independent transactions, so abandoning it on shutdown leaves
             // only whole observations behind.
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
-                pass = self.pass(&database, OffsetDateTime::now_utc()) => {
+                () = shutdown.cancelled() => return Ok(()),
+                pass = self.pass(database, OffsetDateTime::now_utc()) => {
                     pass?;
                 }
             }

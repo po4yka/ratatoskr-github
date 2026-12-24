@@ -1768,6 +1768,7 @@ dependencies = [
  "ratatoskr-identifiers",
  "ratatoskr-notification-contracts",
  "ratatoskr-operation-contracts",
+ "ratatoskr-service-runtime",
  "reqwest",
  "rustls",
  "secrecy",
@@ -1801,6 +1802,7 @@ dependencies = [
  "ratatoskr-github-contracts",
  "ratatoskr-identifiers",
  "ratatoskr-operation-contracts",
+ "ratatoskr-service-runtime",
  "secrecy",
  "serde",
  "serde_json",
@@ -1810,6 +1812,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "uuid",
@@ -1871,6 +1874,26 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "ratatoskr-service-runtime"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "async-nats",
+ "futures-util",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "ratatoskr-operation-contracts",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 

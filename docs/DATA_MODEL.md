@@ -12,7 +12,8 @@
 - `star_observations`, `current_star_state`, `star_watermarks`, `reconciliation_repairs`.
 - `star_lists`, `star_list_memberships`, `star_list_membership_observations`.
 - `repositories.mode`, `repository_watches`, `backup_policies` with its publication and feedback tables, `repository_analysis_requests` and `repository_analysis_links`.
-- `mutation_audit`, `account_erasure_operations`, `outbox_events`, `inbox_events` and
+- `mutation_audit`, `account_erasure_operations`, `outbox`, `inbox` (both in the form of
+  `ratatoskr-service-runtime`) and
   `pending_sync_commands` (accepted sync commands that have no terminal report yet).
 - `repository_action_attempts`, the owner-bound request fingerprint and exact safe terminal result used for action replay.
 

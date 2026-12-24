@@ -9,15 +9,6 @@ use crate::backup_policy::mark_backup_policy_dirty_in_tx;
 
 type Transaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
-/// The one predicate that decides which owner an outbox or inbox row belongs to.
-///
-/// The real producers write two shapes and no other: a contract payload with a top-level
-/// `owner` (`RepositoryAnalysisRequested`, `Completed` and `Failed`), a
-/// complete event or command envelope with a `tenant_id`. Rows with neither (the Vault policy command
-/// and its acknowledgement) are catalog-wide and untouched. `$1` is the owner reference.
-pub(crate) const OWNER_KEYED_PAYLOAD: &str = "(payload ->> 'owner' = $1 \
-     or payload ->> 'tenant_id' = $1)";
-
 /// Tables with a foreign key into `repositories` whose rows keep a repository alive.
 pub(crate) const OWNER_REFERENCES: &[&str] = &[
     "current_star_state",
@@ -169,8 +160,9 @@ async fn delete_owner_rows(
         format!(
             "delete from github_catalog.pending_sync_commands where account_id in ({OWNER_ACCOUNTS})"
         ),
-        format!("delete from github_catalog.outbox_events where {OWNER_KEYED_PAYLOAD}"),
-        format!("delete from github_catalog.inbox_events where {OWNER_KEYED_PAYLOAD}"),
+        // An envelope without a tenant is catalog-wide (the Vault policy command) and stays. An
+        // inbox row names no owner.
+        "delete from github_catalog.outbox where payload ->> 'tenant_id' = $1".to_owned(),
         "delete from github_catalog.repository_action_attempts where owner_ref = $1".to_owned(),
         "delete from github_catalog.repository_analysis_links where owner_ref = $1".to_owned(),
         "delete from github_catalog.repository_analysis_requests where owner_ref = $1".to_owned(),

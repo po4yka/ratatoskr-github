@@ -108,7 +108,7 @@ async fn an_equal_source_revision_converges_and_queues_no_request()
     .await?;
     assert_eq!(revisions, 1, "a replay appends no second revision");
     let queued: i64 = sqlx::query_scalar(
-        "select (select count(*) from github_catalog.outbox_events)
+        "select (select count(*) from github_catalog.outbox)
               + (select count(*) from github_catalog.repository_analysis_requests)",
     )
     .fetch_one(database.database.pool())

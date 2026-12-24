@@ -1,15 +1,17 @@
-//! The real process supervises its bus: losing the broker ends the process with a failure status
-//! instead of logging and staying ready (XR-021 CONTRACTS.md S02 rule 5).
+//! The real process and its broker: the service serves while the broker is down, says so on `/ready`,
+//! and becomes ready when the broker answers.
 
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Command, Stdio};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ratatoskr_github_catalog::test_support::TestDatabase;
 
 mod bus_support;
-use bus_support::{BROKER, GITHUB_DURABLES, TestResult, broker_url, provision, proxy_to};
+use bus_support::{
+    BROKER, GITHUB_DURABLES, TestResult, broker_url, free_address, provision, proxy_at,
+};
 
 #[expect(
     clippy::disallowed_methods,
@@ -41,72 +43,94 @@ fn http_status(address: SocketAddr, path: &str) -> Result<u16, Box<dyn std::erro
         .parse()?)
 }
 
-#[tokio::test]
-async fn the_process_exits_with_a_failure_when_the_bus_connection_is_lost() -> TestResult {
+/// Waits until `/ready` answers `expected`. The process must keep running.
+async fn wait_for_readiness(child: &mut Child, address: SocketAddr, expected: u16) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(
+                format!("the process ended while {expected} was expected: {status}").into(),
+            );
+        }
+        if http_status(address, "/ready").is_ok_and(|status| status == expected) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("/ready did not answer {expected}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn follow_the_broker(
+    child: &mut Child,
+    (admin, api, bus): (SocketAddr, SocketAddr, SocketAddr),
+) -> TestResult {
     let _broker = BROKER.lock().await;
     let url = broker_url();
     let client = async_nats::connect(&url).await?;
     provision(&client, &GITHUB_DURABLES).await?;
     let target: SocketAddr = url.trim_start_matches("nats://").parse()?;
-    let proxy = proxy_to(target).await?;
-    let database = TestDatabase::create().await?;
-    let database_name: String = sqlx::query_scalar("select current_database()")
-        .fetch_one(database.database.pool())
-        .await?;
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
-        .env(
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            admin_address.to_string(),
-        )
-        .env("RATATOSKR__API__LISTEN_ADDRESS", api_address.to_string())
-        .env(
-            "RATATOSKR__STORAGE__DATABASE_URL",
-            test_database_url(&database_name)?,
-        )
-        .env("RATATOSKR__BUS__URL", format!("nats://{}", proxy.address))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    wait_for_readiness(child, admin, 503).await?;
+    assert_eq!(http_status(admin, "/live")?, 200);
+    assert_eq!(
+        http_status(api, "/v1/capabilities")?,
+        200,
+        "the domain routes answer without the broker"
+    );
 
-    let ready_deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Err(format!("the process exited before readiness: {status}").into());
-        }
-        if http_status(admin_address, "/ready").is_ok_and(|status| status == 200) {
-            break;
-        }
-        if Instant::now() >= ready_deadline {
-            child.kill()?;
-            return Err("readiness did not arrive with the bus configured".into());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let proxy = proxy_at(bus, target).await?;
+    wait_for_readiness(child, admin, 200).await?;
 
     proxy.sever.send(true)?;
+    wait_for_readiness(child, admin, 503).await?;
 
-    let exit_deadline = Instant::now() + Duration::from_secs(20);
+    let _proxy = proxy_at(bus, target).await?;
+    wait_for_readiness(child, admin, 200).await?;
+
+    let signalled = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()?;
+    assert!(signalled.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if Instant::now() >= exit_deadline {
-            child.kill()?;
-            return Err("the process kept running after the bus was lost".into());
+        if Instant::now() >= deadline {
+            return Err("the process did not stop within the shutdown bound".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert!(
-        !status.success(),
-        "a lost bus must end the process with a failure status, got {status}"
-    );
+    assert!(status.success(), "a requested stop is a success: {status}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_process_serves_without_the_broker_and_is_ready_when_it_answers() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let database_name: String = sqlx::query_scalar("select current_database()")
+        .fetch_one(database.database.pool())
+        .await?;
+    let (admin, api, bus) = (free_address()?, free_address()?, free_address()?);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
+        .env("RATATOSKR__ADMIN__LISTEN_ADDRESS", admin.to_string())
+        .env("RATATOSKR__API__LISTEN_ADDRESS", api.to_string())
+        .env(
+            "RATATOSKR__STORAGE__DATABASE_URL",
+            test_database_url(&database_name)?,
+        )
+        .env("RATATOSKR__BUS__URL", format!("nats://{bus}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let outcome = follow_the_broker(&mut child, (admin, api, bus)).await;
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+        child.wait()?;
+    }
+    outcome?;
     database.cleanup().await?;
     Ok(())
 }

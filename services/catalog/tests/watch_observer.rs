@@ -16,7 +16,7 @@ use ratatoskr_github_catalog_service::observer::{
 use ratatoskr_github_contracts::{ReadmeAbsenceReason, ReadmeRevision};
 use ratatoskr_identifiers::TenantRef;
 use time::OffsetDateTime;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use wiremock::matchers::{header, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -381,8 +381,11 @@ async fn the_running_observer_passes_every_interval_until_shutdown() -> TestResu
         .mount(&server)
         .await;
     let observer = observer(&server, 1, 10)?.expect("enabled");
-    let (stop, shutdown) = watch::channel(false);
-    let task = tokio::spawn(observer.run(database.database.clone(), shutdown));
+    let stop = CancellationToken::new();
+    let task = tokio::spawn({
+        let (catalog, shutdown) = (database.database.clone(), stop.clone());
+        async move { observer.run(&catalog, &shutdown).await }
+    });
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -395,7 +398,7 @@ async fn the_running_observer_passes_every_interval_until_shutdown() -> TestResu
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    stop.send(true)?;
+    stop.cancel();
     task.await??;
 
     database.cleanup().await?;
@@ -423,8 +426,11 @@ async fn the_first_pass_runs_shortly_after_boot_not_a_full_interval_later() -> T
         .await;
     // A service restarted more often than the hourly interval must still observe.
     let observer = observer(&server, 3600, 10)?.expect("enabled");
-    let (stop, shutdown) = watch::channel(false);
-    let task = tokio::spawn(observer.run(database.database.clone(), shutdown));
+    let stop = CancellationToken::new();
+    let task = tokio::spawn({
+        let (catalog, shutdown) = (database.database.clone(), stop.clone());
+        async move { observer.run(&catalog, &shutdown).await }
+    });
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -437,7 +443,7 @@ async fn the_first_pass_runs_shortly_after_boot_not_a_full_interval_later() -> T
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    stop.send(true)?;
+    stop.cancel();
     task.await??;
 
     database.cleanup().await?;

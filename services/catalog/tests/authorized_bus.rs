@@ -12,19 +12,17 @@ use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{
     RepositoryAnalysisRequestStatus, mark_backup_policy_dirty, repository_analysis_request_state,
 };
-use ratatoskr_github_catalog_service::Lifecycle;
-use ratatoskr_github_catalog_service::bus::{Bus, BusSettings};
+use ratatoskr_github_catalog_service::bus::Workers;
 use ratatoskr_github_contracts::RepositoryAnalysisCompleted;
 use ratatoskr_identifiers::{EntityRef, Extensions};
-use tokio::sync::watch;
 use uuid::Uuid;
 
 mod bus_support;
 use bus_support::authorized_broker::AuthorizedBroker;
 use bus_support::{
     ACKNOWLEDGED_SUBJECT, APPLY_SUBJECT, COMPLETED_SUBJECT, EVENTS_STREAM, GITHUB_DURABLES,
-    REPORTED_SUBJECT, REQUESTED_SUBJECT, SYNC_SUBJECT, TestResult, eventually, fact_envelope,
-    provision, publish_acked, queue_analysis_request, stored_request,
+    REPORTED_SUBJECT, REQUESTED_SUBJECT, Running, SYNC_SUBJECT, TestResult, eventually,
+    fact_envelope, provision, publish_acked, queue_analysis_request, stored_request,
 };
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000971";
@@ -58,20 +56,12 @@ async fn the_github_identity_relays_and_consumes_what_it_needs_and_is_refused_th
     .await?;
     mark_backup_policy_dirty(&database.database, bus_support::fixed_now()).await?;
 
-    let bus = Bus::connect(&BusSettings {
-        url: broker.url(),
-        nkey_seed_path: Some(broker.github_seed.clone()),
-    })
-    .await?;
-    let lifecycle = Lifecycle::starting();
-    lifecycle.mark_ready();
-    let (stop, shutdown) = watch::channel(false);
-    let task = tokio::spawn(bus.supervise(database.database.clone(), lifecycle, shutdown));
+    let running = Running::start(&broker.github_settings(), &database, Workers::default()).await?;
 
     // Allowed publishes: both subjects are acknowledged by their streams.
     eventually("both outbox rows to be published", || async {
         let published: i64 = sqlx::query_scalar(
-            "select count(*) from github_catalog.outbox_events where published_at is not null",
+            "select count(*) from github_catalog.outbox where published_at is not null",
         )
         .fetch_one(database.database.pool())
         .await?;
@@ -141,8 +131,7 @@ async fn the_github_identity_relays_and_consumes_what_it_needs_and_is_refused_th
 
     assert_notification_is_relayed(&database, &events).await?;
 
-    stop.send(true)?;
-    task.await??;
+    running.stop().await?;
     database.cleanup().await?;
     Ok(())
 }
@@ -165,21 +154,13 @@ async fn the_service_completes_jetstream_requests_under_its_inbox_prefix() -> Te
     let database = TestDatabase::create().await?;
     let repository_id = queue_analysis_request(&database, 972_001, OWNER).await?;
 
-    // Verifying the three durables is three consumer-info requests answered on the inbox.
-    let bus = Bus::connect(&BusSettings {
-        url: broker.url(),
-        nkey_seed_path: Some(broker.github_seed.clone()),
-    })
-    .await?;
-    let lifecycle = Lifecycle::starting();
-    lifecycle.mark_ready();
-    let (stop, shutdown) = watch::channel(false);
-    let task = tokio::spawn(bus.supervise(database.database.clone(), lifecycle, shutdown));
+    // Looking the four durables up is four consumer-info requests answered on the inbox.
+    let running = Running::start(&broker.github_settings(), &database, Workers::default()).await?;
 
     // A publish gets its acknowledgement: the outbox row is marked published only after it.
     eventually("the outbox row to be acknowledged", || async {
         let published: i64 = sqlx::query_scalar(
-            "select count(*) from github_catalog.outbox_events where published_at is not null",
+            "select count(*) from github_catalog.outbox where published_at is not null",
         )
         .fetch_one(database.database.pool())
         .await?;
@@ -199,8 +180,7 @@ async fn the_service_completes_jetstream_requests_under_its_inbox_prefix() -> Te
     })
     .await?;
 
-    stop.send(true)?;
-    task.await??;
+    running.stop().await?;
     database.cleanup().await?;
     Ok(())
 }
@@ -212,7 +192,7 @@ async fn assert_notification_is_relayed(
 ) -> TestResult {
     let message_id = Uuid::now_v7();
     sqlx::query(
-        "insert into github_catalog.outbox_events (message_id, subject, payload)
+        "insert into github_catalog.outbox (message_id, subject, payload)
          values ($1, $2, '{}'::jsonb)",
     )
     .bind(message_id)

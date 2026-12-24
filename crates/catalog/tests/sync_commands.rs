@@ -8,8 +8,9 @@ use ratatoskr_github_catalog::provider::ReqwestGithubApi;
 use ratatoskr_github_catalog::rate_limit::RateLimitLedger;
 use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{
-    AcceptedSyncCommand, CredentialKey, SyncCommandError, SyncStep, TokenPermissions,
-    VerifiedGithubAccount, accept_sync_command, connect_pat, run_next_sync_command,
+    AcceptedSyncCommand, CredentialKey, PersistenceError, SyncCommandError, SyncStep,
+    TokenPermissions, VerifiedGithubAccount, accept_sync_command, connect_pat,
+    run_next_sync_command,
 };
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
 use secrecy::SecretString;
@@ -69,7 +70,22 @@ async fn accept(
     database: &TestDatabase,
     envelope: &serde_json::Value,
 ) -> Result<AcceptedSyncCommand, SyncCommandError> {
-    accept_sync_command(&database.database, envelope.to_string().as_bytes()).await
+    accept_bytes(database, envelope.to_string().as_bytes()).await
+}
+
+/// Accepts one delivery in a transaction, as its consumer does.
+async fn accept_bytes(
+    database: &TestDatabase,
+    envelope: &[u8],
+) -> Result<AcceptedSyncCommand, SyncCommandError> {
+    let pool = database.database.pool();
+    let mut transaction = pool.begin().await.map_err(PersistenceError::Query)?;
+    let accepted = accept_sync_command(&mut transaction, envelope).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(PersistenceError::Query)?;
+    Ok(accepted)
 }
 
 /// Runs the next due command with a fresh rate-limit budget, as a restarted service would.
@@ -99,8 +115,8 @@ async fn reports(
     database: &TestDatabase,
 ) -> Result<Vec<OperationReported>, Box<dyn std::error::Error>> {
     let rows: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
-        "select message_id, payload from github_catalog.outbox_events
-         where subject = 'evt.platform.operation.reported.v1' order by created_at, message_id",
+        "select message_id, payload from github_catalog.outbox
+         where subject = 'evt.platform.operation.reported.v1' order by position",
     )
     .fetch_all(database.database.pool())
     .await?;
@@ -476,7 +492,7 @@ async fn a_command_that_established_nothing_reports_a_retryable_failure() -> Tes
 }
 
 #[tokio::test]
-async fn an_incremental_command_scans_the_new_stars_and_is_recorded_once() -> TestResult {
+async fn an_incremental_command_scans_the_new_stars() -> TestResult {
     let (database, account_id) = connected().await?;
     seed_watermark(&database.database, account_id, "2026-05-01T00:00:00Z").await?;
     let server = MockServer::start().await;
@@ -491,24 +507,13 @@ async fn an_incremental_command_scans_the_new_stars_and_is_recorded_once() -> Te
     .await?;
     mount_newest_first_page(&server, 2, "[]".to_owned()).await?;
     mount_empty_graphql(&server).await?;
-    let command_id = Uuid::now_v7();
-    let command = envelope(command_id, &json!({"mode": "incremental"}));
+    let command = envelope(Uuid::now_v7(), &json!({"mode": "incremental"}));
 
     assert_eq!(
         accept(&database, &command).await?,
         AcceptedSyncCommand::Queued
     );
-    assert_eq!(
-        accept(&database, &command).await?,
-        AcceptedSyncCommand::Duplicate,
-        "a redelivery before the scan queues nothing"
-    );
     step(&database, &server).await?;
-    assert_eq!(
-        accept(&database, &command).await?,
-        AcceptedSyncCommand::Duplicate,
-        "a redelivery after the scan queues nothing"
-    );
     assert_eq!(step(&database, &server).await?, SyncStep::Idle);
 
     assert_eq!(
@@ -517,15 +522,6 @@ async fn an_incremental_command_scans_the_new_stars_and_is_recorded_once() -> Te
             run("incremental", "completed"),
             run("star_lists", "completed")
         ]
-    );
-    let inbox: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "select message_id, subject, consumed_at is not null from github_catalog.inbox_events",
-    )
-    .fetch_all(database.database.pool())
-    .await?;
-    assert_eq!(
-        inbox,
-        [(command_id, "github.sync.requested.v1".to_owned(), true)]
     );
     assert_eq!(reports(&database).await?.len(), 4);
     database.cleanup().await?;
@@ -561,9 +557,9 @@ async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> T
             "{broken} gave {outcome:?}"
         );
     }
-    let not_json = accept_sync_command(&database.database, b"{").await;
+    let not_json = accept_bytes(&database, b"{").await;
     assert!(matches!(not_json, Err(SyncCommandError::Invalid(_))));
-    for table in ["inbox_events", "outbox_events", "pending_sync_commands"] {
+    for table in ["outbox", "pending_sync_commands"] {
         assert_eq!(count(&database, table).await?, 0, "{table}");
     }
     database.cleanup().await?;
@@ -571,7 +567,7 @@ async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> T
 }
 
 #[tokio::test]
-async fn a_payload_outside_the_grammar_fails_the_operation_once() -> TestResult {
+async fn a_payload_outside_the_grammar_fails_the_operation() -> TestResult {
     let (database, _account_id) = connected().await?;
     let mut refused = 0;
     for payload in [
@@ -586,10 +582,6 @@ async fn a_payload_outside_the_grammar_fails_the_operation_once() -> TestResult 
             accept(&database, &command).await?,
             AcceptedSyncCommand::Refused,
             "{payload}"
-        );
-        assert_eq!(
-            accept(&database, &command).await?,
-            AcceptedSyncCommand::Duplicate
         );
         refused += 1;
         let reports = reports(&database).await?;

@@ -76,7 +76,7 @@ async fn dispatched_analysis_request_is_a_complete_event_envelope()
     };
 
     let (message_id, subject, payload): (Uuid, String, serde_json::Value) =
-        sqlx::query_as("select message_id, subject, payload from github_catalog.outbox_events")
+        sqlx::query_as("select message_id, subject, payload from github_catalog.outbox")
             .fetch_one(database.database.pool())
             .await?;
     assert_eq!(subject, "evt.knowledge.repository_analysis.requested.v1");

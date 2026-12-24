@@ -68,7 +68,9 @@ impl Fixture {
             "schema_version": 1,
             "payload": { "mode": "incremental" },
         });
-        accept_sync_command(&self.database.database, envelope.to_string().as_bytes()).await?;
+        let mut transaction = self.database.database.pool().begin().await?;
+        accept_sync_command(&mut transaction, envelope.to_string().as_bytes()).await?;
+        transaction.commit().await?;
         run_next_sync_command(
             &self.database.database,
             &ReqwestGithubApi::for_base_url(&self.server.uri())?,
@@ -77,9 +79,9 @@ impl Fixture {
         )
         .await?;
         let error: Option<Value> = sqlx::query_scalar(
-            "select payload #> '{payload,error}' from github_catalog.outbox_events
+            "select payload #> '{payload,error}' from github_catalog.outbox
              where subject = 'evt.platform.operation.reported.v1' and payload ->> 'aggregate_id' = $1
-             order by created_at desc, message_id desc limit 1",
+             order by position desc limit 1",
         )
         .bind(operation)
         .fetch_one(self.database.database.pool())
@@ -95,8 +97,8 @@ impl Fixture {
 
     async fn notifications(&self) -> Result<Vec<NotificationRaised>, Box<dyn std::error::Error>> {
         let rows: Vec<(Uuid, Value)> = sqlx::query_as(
-            "select message_id, payload from github_catalog.outbox_events
-             where subject = 'evt.platform.notification.raised.v1' order by created_at, message_id",
+            "select message_id, payload from github_catalog.outbox
+             where subject = 'evt.platform.notification.raised.v1' order by position",
         )
         .fetch_all(self.database.database.pool())
         .await?;
@@ -249,7 +251,7 @@ async fn the_state_and_the_notification_are_stored_together() -> TestResult {
              if new.subject like '%notification%' then raise exception 'synthetic'; end if;
              return new;
          end $$;
-         create trigger refuse_notification before insert on github_catalog.outbox_events
+         create trigger refuse_notification before insert on github_catalog.outbox
          for each row execute function github_catalog.refuse_notification();",
     )
     .execute(fixture.database.database.pool())

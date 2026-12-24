@@ -99,16 +99,15 @@ pub fn requested(
     })
 }
 
-pub async fn insert_event(
+pub async fn insert_message(
     database: &TestDatabase,
-    table: &str,
     subject: &str,
     payload: &serde_json::Value,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
     let message_id = Uuid::now_v7();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "insert into github_catalog.{table} (message_id, subject, payload) values ($1, $2, $3)"
-    )))
+    sqlx::query(
+        "insert into github_catalog.outbox (message_id, subject, payload) values ($1, $2, $3)",
+    )
     .bind(message_id)
     .bind(subject)
     .bind(payload)
