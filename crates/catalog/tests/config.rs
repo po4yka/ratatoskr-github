@@ -113,20 +113,6 @@ fn oauth_app_configuration_is_complete_and_redacted() -> Result<(), Box<dyn std:
 }
 
 #[test]
-fn legacy_source_configuration_is_accepted_but_never_serialized_or_debugged()
--> Result<(), Box<dyn std::error::Error>> {
-    let source_url = "postgres://legacy-reader:synthetic@127.0.0.1:5435/legacy";
-    let config =
-        Config::from_environment([("RATATOSKR__LEGACY__SOURCE_DATABASE_URL", source_url)])?;
-
-    let serialized = serde_json::to_string(&config)?;
-    let debug = format!("{config:?}");
-    assert!(!serialized.contains(source_url));
-    assert!(!debug.contains(source_url));
-    Ok(())
-}
-
-#[test]
 fn unknown_key_is_refused_without_echoing_value() {
     let result = Config::from_environment([("RATATOSKR__LIMITS__MYSTERY", "LEAKME")]);
 

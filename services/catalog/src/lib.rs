@@ -44,23 +44,6 @@ pub enum OperatorCommand {
         /// Catalog account that takes the new token.
         account_id: String,
     },
-    /// Import one temporary source using a non-secret source label and map path.
-    ImportLegacy {
-        /// Stable non-secret source label.
-        source_id: String,
-        /// Local JSON owner-map path.
-        owner_map_path: String,
-    },
-    /// Generate a redacted report after the normal snapshot cycle.
-    ShadowLegacy {
-        /// Stable non-secret source label.
-        source_id: String,
-    },
-    /// Validate the newest clean report without activating any external route.
-    CutoverReadiness {
-        /// Stable non-secret source label.
-        source_id: String,
-    },
 }
 
 /// An invalid operator command with no supplied argument values.
@@ -73,7 +56,7 @@ pub enum OperatorCommandError {
     #[error("operator command arguments are invalid")]
     InvalidArguments,
     /// A secret-bearing command-line argument was refused.
-    #[error("credential and source connection values must not be command-line arguments")]
+    #[error("credential and connection values must not be command-line arguments")]
     SecretBearingArgument,
 }
 
@@ -90,12 +73,10 @@ where
     let _program_name = arguments.next();
     let command = arguments.next();
     let remaining = arguments.collect::<Vec<_>>();
-    if remaining.iter().any(|argument| {
-        matches!(
-            argument.as_str(),
-            "--pat" | "--token" | "--source-url" | "--database-url"
-        )
-    }) {
+    if remaining
+        .iter()
+        .any(|argument| matches!(argument.as_str(), "--pat" | "--token" | "--database-url"))
+    {
         return Err(OperatorCommandError::SecretBearingArgument);
     }
     match command.as_deref() {
@@ -113,49 +94,10 @@ where
                 .next()
                 .ok_or(OperatorCommandError::InvalidArguments)?,
         }),
-        Some("import-legacy") => parse_import_legacy(&remaining),
-        Some("shadow-legacy") => parse_source_id(&remaining, |source_id| {
-            OperatorCommand::ShadowLegacy { source_id }
-        }),
-        Some("cutover-readiness") => parse_source_id(&remaining, |source_id| {
-            OperatorCommand::CutoverReadiness { source_id }
-        }),
         Some("check-config" | "connect-pat" | "reconnect-pat") => {
             Err(OperatorCommandError::InvalidArguments)
         }
         Some(_) => Err(OperatorCommandError::UnknownCommand),
-    }
-}
-
-fn parse_source_id(
-    arguments: &[String],
-    command: impl FnOnce(String) -> OperatorCommand,
-) -> Result<OperatorCommand, OperatorCommandError> {
-    match arguments {
-        [flag, source_id] if flag == "--source-id" => Ok(command(source_id.clone())),
-        _ => Err(OperatorCommandError::InvalidArguments),
-    }
-}
-
-fn parse_import_legacy(arguments: &[String]) -> Result<OperatorCommand, OperatorCommandError> {
-    if arguments.len() != 4 {
-        return Err(OperatorCommandError::InvalidArguments);
-    }
-    let mut source_id = None;
-    let mut owner_map_path = None;
-    for pair in arguments.as_chunks::<2>().0 {
-        match pair {
-            [flag, value] if flag == "--source-id" => source_id = Some(value.clone()),
-            [flag, value] if flag == "--owner-map" => owner_map_path = Some(value.clone()),
-            _ => return Err(OperatorCommandError::InvalidArguments),
-        }
-    }
-    match (source_id, owner_map_path) {
-        (Some(source_id), Some(owner_map_path)) => Ok(OperatorCommand::ImportLegacy {
-            source_id,
-            owner_map_path,
-        }),
-        _ => Err(OperatorCommandError::InvalidArguments),
     }
 }
 

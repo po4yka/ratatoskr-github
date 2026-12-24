@@ -25,8 +25,8 @@ Tests: `crates/catalog/tests/config.rs`.
 
 - Without a subcommand the binary serves.
 - `check-config` validates the configuration and exits with success. It binds no port.
-- `reconnect-pat`, `import-legacy`, `shadow-legacy` and `cutover-readiness` are operator commands; see [account-credential-reconnect](account-credential-reconnect.md) and [legacy-catalog-transition](legacy-catalog-transition.md).
-- The arguments `--pat`, `--token`, `--source-url` and `--database-url` are refused, because a secret must not enter the process list.
+- `connect-pat` and `reconnect-pat` are operator commands; see [account-credential-reconnect](account-credential-reconnect.md).
+- The arguments `--pat`, `--token` and `--database-url` are refused, because a secret must not enter the process list.
 
 Tests: `services/catalog/tests/operator_commands.rs`.
 

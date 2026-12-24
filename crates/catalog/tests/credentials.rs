@@ -26,49 +26,14 @@ fn credential_key_debug_redacts_key_material() -> Result<(), Box<dyn std::error:
 }
 
 #[tokio::test]
-async fn imported_account_requires_reauthorization_and_has_no_credential()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts (account_id, owner_ref, status)
-         values ($1, 'imported-owner', 'reauthorization_required')",
-    )
-    .bind(account_id)
-    .execute(database.database.pool())
-    .await?;
-
-    let status: String = sqlx::query_scalar(
-        "select status from github_catalog.github_accounts where account_id = $1",
-    )
-    .bind(account_id)
-    .fetch_one(database.database.pool())
-    .await?;
-    let credential_table: Option<String> =
-        sqlx::query_scalar("select to_regclass('github_catalog.github_account_credentials')::text")
-            .fetch_one(database.database.pool())
-            .await?;
-
-    assert_eq!(status, "reauthorization_required");
-    assert_eq!(
-        credential_table.as_deref(),
-        Some("github_catalog.github_account_credentials"),
-        "the current schema must provide credential storage without putting one on an imported account"
-    );
-
-    database.cleanup().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn valid_pat_reconnects_only_the_matching_imported_account()
--> Result<(), Box<dyn std::error::Error>> {
+async fn valid_pat_reconnects_only_the_matching_account() -> Result<(), Box<dyn std::error::Error>>
+{
     let database = TestDatabase::create().await?;
     let matching_account = Uuid::now_v7();
     let other_account = Uuid::now_v7();
     for (account_id, owner_ref) in [
-        (matching_account, "imported-owner"),
-        (other_account, "other-imported-owner"),
+        (matching_account, "matching-owner"),
+        (other_account, "other-owner"),
     ] {
         sqlx::query(
             "insert into github_catalog.github_accounts (account_id, owner_ref, status)

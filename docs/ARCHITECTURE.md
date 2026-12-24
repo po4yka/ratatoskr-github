@@ -640,23 +640,7 @@ Dependencies:
 
 The service does not require Git CLI or repository storage mounts.
 
-## 23. Migration architecture
-
-Migration from the legacy backend:
-
-1. Import account connection metadata without exposing tokens.
-2. Import repositories using provider numeric IDs where available.
-3. Import star observations, lists, watches, and desired backup reasons.
-4. Run new synchronization in shadow mode.
-5. Compare repository counts, aliases, `starred_at`, memberships, and rate-limit behavior.
-6. Complete multiple incremental and full snapshot cycles with no false removals.
-7. Switch reads to the new catalog.
-8. Enable mutations only after read synchronization is stable.
-9. Publish desired Vault targets and reconcile legacy mirrors.
-
-Legacy category/list semantics are mapped explicitly; they are not assumed equivalent to GitHub-native lists.
-
-## 24. Architectural invariants
+## 23. Architectural invariants
 
 1. GitHub numeric repository ID is the stable external identity.
 2. Repository aliases are mutable and historical.
@@ -673,7 +657,7 @@ Legacy category/list semantics are mapped explicitly; they are not assumed equiv
 13. Delivery is at-least-once and handlers are idempotent.
 14. No Git command or filesystem mirror logic exists in this bounded context.
 
-## 25. Evolution
+## 24. Evolution
 
 Initial milestones:
 
@@ -685,7 +669,6 @@ Initial milestones:
 6. Explicit `track` and `star` workflows with partial results.
 7. Repository analysis requests and active-reference projection.
 8. Watches and notifications through Platform/Telegram.
-9. Legacy import and shadow comparison.
-10. Mutations, rate-limit hardening, and production cutover.
+9. Mutations and rate-limit hardening.
 
 Changes to snapshot authority, token ownership, or Catalog/Vault boundaries require ADRs and coordinated workspace changesets.

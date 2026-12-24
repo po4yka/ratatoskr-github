@@ -5,8 +5,6 @@ use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 
 use ratatoskr_github_catalog::test_support::TestDatabase;
-use ratatoskr_github_catalog::{Config, VerifiedGithubAccount, register_pat};
-use secrecy::SecretString;
 use uuid::Uuid;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -15,11 +13,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const KEY_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const REPLACEMENT_PAT: &str = "synthetic-replacement-pat-value";
-const SOURCE_ID: &str = "archive-2026-08";
 
 #[test]
-fn legacy_commands_reject_secret_bearing_arguments_and_unapproved_activation()
--> Result<(), Box<dyn std::error::Error>> {
+fn commands_reject_secret_bearing_arguments() -> Result<(), Box<dyn std::error::Error>> {
     let supplied_token = "synthetic-pat-must-not-be-accepted";
     let output = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
         .args(["check-config", "--pat", supplied_token])
@@ -34,30 +30,20 @@ fn legacy_commands_reject_secret_bearing_arguments_and_unapproved_activation()
         !stderr.contains(supplied_token),
         "diagnostic echoed token input"
     );
-    let source_url = "postgres://synthetic-source-must-not-be-accepted";
-    let output = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
-        .args(["import-legacy", "--source-url", source_url])
-        .output()?;
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(
-        !output.status.success(),
-        "source URL CLI input was accepted"
-    );
-    assert!(!stderr.contains(source_url), "diagnostic echoed source URL");
-    let unapproved_activation = "synthetic-unapproved-activation";
-    let output = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
-        .args([
-            "activate-legacy-cutover",
-            "--approval",
-            unapproved_activation,
-        ])
-        .output()?;
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(!output.status.success(), "cutover activation was accepted");
-    assert!(
-        !stderr.contains(unapproved_activation),
-        "diagnostic echoed unapproved activation material"
-    );
+    Ok(())
+}
+
+#[test]
+fn the_retired_import_commands_are_unknown() -> TestResult {
+    for command in ["import-legacy", "shadow-legacy", "cutover-readiness"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"))
+            .args([command, "--source-id", "archive"])
+            .stdin(Stdio::null())
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success());
+        assert!(stderr.contains("not recognized"), "{command}: {stderr}");
+    }
     Ok(())
 }
 
@@ -100,8 +86,8 @@ fn test_database_url(database_name: &str) -> Result<String, Box<dyn std::error::
     Ok(format!("{server}/{database_name}"))
 }
 
-/// A disposable database holding one imported account that awaits reauthorization.
-async fn database_with_imported_account()
+/// A disposable database holding one account that awaits reauthorization.
+async fn database_with_waiting_account()
 -> Result<(TestDatabase, String, Uuid), Box<dyn std::error::Error>> {
     let database = TestDatabase::create().await?;
     let database_name: String = sqlx::query_scalar("select current_database()")
@@ -112,14 +98,6 @@ async fn database_with_imported_account()
         "insert into github_catalog.github_accounts (account_id, owner_ref, status)
          values ($1, 'user:018f0000-0000-7000-8000-000000000e01', 'reauthorization_required')",
     )
-    .bind(account_id)
-    .execute(database.database.pool())
-    .await?;
-    sqlx::query(
-        "insert into github_catalog.legacy_import_accounts (source_id, legacy_user_id, account_id)
-         values ($1, 101, $2)",
-    )
-    .bind(SOURCE_ID)
     .bind(account_id)
     .execute(database.database.pool())
     .await?;
@@ -175,7 +153,7 @@ async fn reconnect_pat_verifies_the_pat_against_the_configured_provider_origin()
     let provider = MockServer::start().await;
     mount_identity(&provider).await;
     mount_permission_probes(&provider).await;
-    let (database, database_url, account_id) = database_with_imported_account().await?;
+    let (database, database_url, account_id) = database_with_waiting_account().await?;
 
     let output = run_operator_command(
         &["reconnect-pat", &account_id.to_string()],
@@ -198,69 +176,6 @@ async fn reconnect_pat_verifies_the_pat_against_the_configured_provider_origin()
     assert_eq!(
         status, "connected",
         "the verified PAT reconnects the account"
-    );
-    provider.verify().await;
-    database.cleanup().await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn shadow_legacy_snapshots_through_the_configured_provider_origin() -> TestResult {
-    let provider = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/user/starred"))
-        .and(header(
-            "authorization",
-            format!("Bearer {REPLACEMENT_PAT}").as_str(),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
-        .expect(1..)
-        .mount(&provider)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .and(header(
-            "authorization",
-            format!("Bearer {REPLACEMENT_PAT}").as_str(),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_string(
-            r#"{"data":{"viewer":{"lists":{"pageInfo":{"hasNextPage":false,"endCursor":null},"edges":[]}}}}"#,
-        ))
-        .expect(1..)
-        .mount(&provider)
-        .await;
-    let (database, database_url, account_id) = database_with_imported_account().await?;
-    // The account is connected through the library, so this test depends only on the shadow
-    // command's own provider origin and not on the reconnect command.
-    let configuration = Config::from_environment([
-        ("RATATOSKR__CREDENTIALS__ENCRYPTION_KEY_HEX", KEY_HEX),
-        ("RATATOSKR__CREDENTIALS__KEY_VERSION", "test-key"),
-    ])?;
-    register_pat(
-        &database.database,
-        account_id,
-        SecretString::from(REPLACEMENT_PAT.to_owned()),
-        &configuration.credentials.encryption_key()?,
-        &VerifiedGithubAccount {
-            provider_user_id: 4242,
-            login: "verified-login".to_owned(),
-            granted_scopes: vec!["repo".to_owned()],
-            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
-        },
-    )
-    .await?;
-
-    let output = run_operator_command(
-        &["shadow-legacy", "--source-id", SOURCE_ID],
-        &database_url,
-        &provider.uri(),
-        "",
-    )?;
-
-    assert!(
-        output.status.success(),
-        "shadow-legacy failed: {}",
-        String::from_utf8_lossy(&output.stderr)
     );
     provider.verify().await;
     database.cleanup().await?;
@@ -346,7 +261,7 @@ async fn connect_pat_creates_the_account_and_reports_its_permissions() -> TestRe
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_pat_sends_an_existing_account_to_reconnect_pat() -> TestResult {
     let provider = MockServer::start().await;
-    let (database, database_url, account_id) = database_with_imported_account().await?;
+    let (database, database_url, account_id) = database_with_waiting_account().await?;
 
     let output = run_operator_command(
         &["connect-pat", "018f0000-0000-7000-8000-000000000e01"],

@@ -24,8 +24,6 @@ pub(crate) const OWNER_KEYED_PAYLOAD: &str = "(payload ->> 'owner' = $1 \
 pub(crate) const OWNER_REFERENCES: &[&str] = &[
     "current_star_state",
     "star_observations",
-    "legacy_list_claims",
-    "legacy_import_repository_records",
     "star_list_memberships",
     "star_list_membership_observations",
     "mutation_audit",
@@ -104,8 +102,6 @@ async fn capture_candidates(
     let reached = [
         format!("select repository_id from github_catalog.current_star_state where account_id in ({OWNER_ACCOUNTS})"),
         format!("select repository_id from github_catalog.star_observations where account_id in ({OWNER_ACCOUNTS})"),
-        format!("select repository_id from github_catalog.legacy_list_claims where account_id in ({OWNER_ACCOUNTS})"),
-        format!("select repository_id from github_catalog.legacy_import_repository_records where account_id in ({OWNER_ACCOUNTS})"),
         format!("select repository_id from github_catalog.star_list_memberships where list_id in ({OWNER_LISTS})"),
         format!("select repository_id from github_catalog.star_list_membership_observations where list_id in ({OWNER_LISTS})"),
         format!("select repository_id from github_catalog.mutation_audit where account_id in ({OWNER_ACCOUNTS})"),
@@ -188,9 +184,6 @@ async fn delete_owner_rows(
             "delete from github_catalog.star_observations where account_id in ({OWNER_ACCOUNTS})"
         ),
         format!(
-            "delete from github_catalog.legacy_list_claims where account_id in ({OWNER_ACCOUNTS})"
-        ),
-        format!(
             "delete from github_catalog.star_watermarks where account_id in ({OWNER_ACCOUNTS})"
         ),
         format!(
@@ -206,12 +199,6 @@ async fn delete_owner_rows(
             "delete from github_catalog.sync_checkpoints where sync_run_id in ({OWNER_SYNC_RUNS})"
         ),
         format!("delete from github_catalog.sync_runs where account_id in ({OWNER_ACCOUNTS})"),
-        format!(
-            "delete from github_catalog.legacy_import_repository_records where account_id in ({OWNER_ACCOUNTS})"
-        ),
-        format!(
-            "delete from github_catalog.legacy_import_accounts where account_id in ({OWNER_ACCOUNTS})"
-        ),
         format!(
             "delete from github_catalog.github_account_credentials where account_id in ({OWNER_ACCOUNTS})"
         ),
