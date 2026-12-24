@@ -4,10 +4,9 @@
 > schema, operator/domain listeners, provider account credential path, repository
 > identity/metadata, snapshots, lists, modes, mutations, watches, desired policy,
 > Edge-authenticated preview/confirmed-action API and the fleet bus (outbox relay
-> and four consumers) have executable tests. The OAuth authorization flow
-> remains target architecture. The crate
-> layout in section 3, the table names in section 4 and the message names in
-> section 16 are target names: `Cargo.toml` and `schema.sql` hold the current ones,
+> and four consumers) have executable tests. The crate layout in section 3, the
+> table names in section 4 and the message names in section 16 are target names:
+> `Cargo.toml` and `schema.sql` hold the current ones,
 > and `INTERFACES.md` lists the subjects in use.
 
 ## 1. Purpose
@@ -69,7 +68,6 @@ ratatoskr-github/
 │   ├── watches/
 │   ├── backup-policy/
 │   ├── provider-client/
-│   ├── oauth/
 │   ├── persistence/
 │   ├── eventing/
 │   ├── telemetry/
@@ -141,11 +139,7 @@ Account records retain:
 
 ## 5. Authentication and credentials
 
-Supported connection modes may include:
-
-- OAuth Authorization Code flow;
-- fine-grained or classic PAT for self-hosted use;
-- GitHub Device Flow when appropriate.
+An account is connected with a fine-grained or classic personal access token. There is no other connection mode.
 
 Credential rules:
 
@@ -546,7 +540,6 @@ A multi-step add operation may partially succeed. Every completed external mutat
 
 - Provider credentials remain encrypted and service-local.
 - Public clients never call GitHub with server tokens.
-- OAuth state, callback binding, and token exchange are one-time and audience-bound.
 - Write scopes are separate from read-only connection.
 - Events and logs exclude tokens, authorization headers, private README content, and raw provider responses.
 - Repository URLs are treated as provider identifiers, not filesystem paths.

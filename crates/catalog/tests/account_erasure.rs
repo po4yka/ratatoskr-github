@@ -1,113 +1,75 @@
 //! GitHub Catalog owner-erasure behavior.
 
-use ratatoskr_github_catalog::provider::ReqwestGithubApi;
 use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{
-    AccountErasureError, Config, CredentialKey, VerifiedGithubAccount, erase_account,
-    register_oauth, register_pat,
+    AccountErasureError, CredentialKey, TokenPermissions, VerifiedGithubAccount, connect_pat,
+    erase_account,
 };
 use ratatoskr_identifiers::{Extensions, OperationId, TenantRef};
 use ratatoskr_operation_contracts::{AccountErasureOutcome, AccountErasureRequested};
 use secrecy::SecretString;
 use serde_json::json;
 use uuid::Uuid;
-use wiremock::matchers::{basic_auth, body_json, header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod erasure_support;
 
-#[tokio::test]
-async fn github_owner_erasure_revokes_matching_grant_then_removes_all_owner_state()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let tenant = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
-    let owner_ref = tenant.to_string();
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts (account_id, owner_ref, status)
-         values ($1, $2, 'reauthorization_required')",
-    )
-    .bind(account_id)
-    .bind(&owner_ref)
-    .execute(database.database.pool())
-    .await?;
-    let seeded = seed_owner_event_state(&database, &tenant, &owner_ref).await?;
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    let configuration = Config::from_environment([
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", "Iv1.configured-app"),
-        (
-            "RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET",
-            "synthetic-oauth-client-secret",
-        ),
-    ])?;
-    let oauth_app = configuration.github_oauth.credentials().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "configured OAuth app must expose credentials",
-        )
-    })?;
-    let key = CredentialKey::from_hex(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        "key-2026-08",
-    )?;
-    register_oauth(
+/// An owner who connected an account with a personal access token.
+async fn connected_owner(database: &TestDatabase) -> Result<TenantRef, Box<dyn std::error::Error>> {
+    let user = Uuid::now_v7();
+    connect_pat(
         &database.database,
-        account_id,
-        SecretString::from("oauth-access-token"),
-        &key,
+        user,
+        SecretString::from("synthetic-personal-access-token"),
+        &CredentialKey::from_hex(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "key-2026-08",
+        )?,
         &VerifiedGithubAccount {
             provider_user_id: 42,
             login: "verified-login".to_owned(),
             granted_scopes: vec!["repo".to_owned()],
-            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
+            permissions: TokenPermissions::default(),
         },
-        &oauth_app,
     )
     .await?;
+    Ok(TenantRef::parse(&format!("user:{user}"))?)
+}
 
-    let server = MockServer::start().await;
-    Mock::given(method("DELETE"))
-        .and(path("/applications/Iv1.configured-app/grant"))
-        .and(basic_auth(
-            "Iv1.configured-app",
-            "synthetic-oauth-client-secret",
-        ))
-        .and(header("accept", "application/vnd.github+json"))
-        .and(body_json(json!({ "access_token": "oauth-access-token" })))
-        .respond_with(ResponseTemplate::new(204))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
+fn request() -> AccountErasureRequested {
+    AccountErasureRequested {
         operation_id: OperationId::new_v7(),
         extensions: Extensions::default(),
-    };
+    }
+}
 
-    let erased = erase_account(
-        &database.database,
-        &github,
-        Some(&key),
-        Some(&oauth_app),
-        tenant,
-        &request,
+/// The accounts and the credentials that are left.
+async fn left(database: &TestDatabase) -> Result<(i64, i64), Box<dyn std::error::Error>> {
+    Ok(sqlx::query_as(
+        "select (select count(*) from github_catalog.github_accounts),
+                (select count(*) from github_catalog.github_account_credentials)",
     )
-    .await;
-
-    assert!(erased.is_ok(), "matching OAuth erasure must complete");
-    let acknowledgement = erased?;
-    assert_eq!(acknowledgement.operation_id, request.operation_id);
-    assert_eq!(acknowledgement.outcome, AccountErasureOutcome::Verified);
-    let remaining: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.github_accounts where owner_ref = $1",
-    )
-    .bind(&owner_ref)
     .fetch_one(database.database.pool())
-    .await?;
+    .await?)
+}
+
+#[tokio::test]
+async fn erasure_deletes_the_token_and_does_not_claim_that_it_is_revoked() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let tenant = connected_owner(&database).await?;
+    let seeded = seed_owner_event_state(&database, &tenant, &tenant.to_string()).await?;
+    let request = request();
+
+    let acknowledgement = erase_account(&database.database, tenant, &request).await?;
+
+    assert_eq!(acknowledgement.operation_id, request.operation_id);
     assert_eq!(
-        remaining, 0,
-        "owner account and its credential must be gone"
+        acknowledgement.outcome,
+        AccountErasureOutcome::IncompleteExternalGrantRevocation,
+        "the token stays valid at GitHub until the owner deletes it there"
     );
+    assert_eq!(left(&database).await?, (0, 0));
     for (table, message_id) in seeded {
         let remaining: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select count(*) from github_catalog.{table} where message_id = $1"
@@ -117,8 +79,21 @@ async fn github_owner_erasure_revokes_matching_grant_then_removes_all_owner_stat
         .await?;
         assert_eq!(remaining, 0, "owner-keyed {table} state must be gone");
     }
-    server.verify().await;
+    database.cleanup().await?;
+    Ok(())
+}
 
+#[tokio::test]
+async fn erasure_of_an_owner_without_a_token_is_verified() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let tenant = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
+    // The token of another owner does not change the answer.
+    connected_owner(&database).await?;
+
+    let acknowledgement = erase_account(&database.database, tenant, &request()).await?;
+
+    assert_eq!(acknowledgement.outcome, AccountErasureOutcome::Verified);
+    assert_eq!(left(&database).await?, (1, 1));
     database.cleanup().await?;
     Ok(())
 }
@@ -155,262 +130,13 @@ async fn seed_owner_event_state(
 }
 
 #[tokio::test]
-async fn pat_erasure_does_not_call_github_oauth_grant_revocation()
--> Result<(), Box<dyn std::error::Error>> {
+async fn redelivered_erasure_returns_the_recorded_outcome() -> TestResult {
     let database = TestDatabase::create().await?;
-    let tenant = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
-    let owner_ref = tenant.to_string();
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts (account_id, owner_ref, status)
-         values ($1, $2, 'reauthorization_required')",
-    )
-    .bind(account_id)
-    .bind(&owner_ref)
-    .execute(database.database.pool())
-    .await?;
+    let tenant = connected_owner(&database).await?;
+    let request = request();
 
-    let key = CredentialKey::from_hex(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        "key-2026-08",
-    )?;
-    register_pat(
-        &database.database,
-        account_id,
-        SecretString::from("personal-access-token"),
-        &key,
-        &VerifiedGithubAccount {
-            provider_user_id: 43,
-            login: "pat-login".to_owned(),
-            granted_scopes: vec!["repo".to_owned()],
-            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
-        },
-    )
-    .await?;
-
-    let server = MockServer::start().await;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
-        operation_id: OperationId::new_v7(),
-        extensions: Extensions::default(),
-    };
-
-    let acknowledgement = erase_account(
-        &database.database,
-        &github,
-        Some(&key),
-        None,
-        tenant,
-        &request,
-    )
-    .await?;
-
-    assert_eq!(
-        acknowledgement.outcome,
-        AccountErasureOutcome::IncompleteExternalGrantRevocation,
-        "a PAT has no OAuth application grant to revoke"
-    );
-    let remaining: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.github_accounts where owner_ref = $1",
-    )
-    .bind(&owner_ref)
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(remaining, 0, "a PAT account must still be erased locally");
-    server.verify().await;
-
-    database.cleanup().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn failed_oauth_grant_revocation_reports_incomplete_after_local_erasure()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let tenant = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
-    let owner_ref = tenant.to_string();
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts (account_id, owner_ref, status)
-         values ($1, $2, 'reauthorization_required')",
-    )
-    .bind(account_id)
-    .bind(&owner_ref)
-    .execute(database.database.pool())
-    .await?;
-
-    let configuration = Config::from_environment([
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", "Iv1.configured-app"),
-        (
-            "RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET",
-            "synthetic-oauth-client-secret",
-        ),
-    ])?;
-    let oauth_app = configuration
-        .github_oauth
-        .credentials()
-        .ok_or_else(|| std::io::Error::other("OAuth configuration must be complete"))?;
-    let key = CredentialKey::from_hex(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        "key-2026-08",
-    )?;
-    register_oauth(
-        &database.database,
-        account_id,
-        SecretString::from("oauth-access-token"),
-        &key,
-        &VerifiedGithubAccount {
-            provider_user_id: 44,
-            login: "failed-revocation-login".to_owned(),
-            granted_scopes: vec!["repo".to_owned()],
-            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
-        },
-        &oauth_app,
-    )
-    .await?;
-
-    let server = MockServer::start().await;
-    Mock::given(method("DELETE"))
-        .and(path("/applications/Iv1.configured-app/grant"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
-        operation_id: OperationId::new_v7(),
-        extensions: Extensions::default(),
-    };
-
-    let acknowledgement = erase_account(
-        &database.database,
-        &github,
-        Some(&key),
-        Some(&oauth_app),
-        tenant,
-        &request,
-    )
-    .await?;
-
-    assert_eq!(
-        acknowledgement.outcome,
-        AccountErasureOutcome::IncompleteExternalGrantRevocation,
-        "provider refusal must remain visible after local erasure"
-    );
-    let remaining: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.github_accounts where owner_ref = $1",
-    )
-    .bind(&owner_ref)
-    .fetch_one(database.database.pool())
-    .await?;
-    assert_eq!(remaining, 0, "a refused grant must not retain local state");
-    server.verify().await;
-
-    database.cleanup().await?;
-    Ok(())
-}
-
-const OAUTH_KEY_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-
-struct OAuthFixture {
-    database: TestDatabase,
-    tenant: TenantRef,
-    owner_ref: String,
-    key: CredentialKey,
-    app: ratatoskr_github_catalog::OAuthAppCredentials,
-}
-
-async fn oauth_fixture(provider_user_id: i64) -> Result<OAuthFixture, Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let tenant = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
-    let owner_ref = tenant.to_string();
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into github_catalog.github_accounts (account_id, owner_ref, status)
-         values ($1, $2, 'reauthorization_required')",
-    )
-    .bind(account_id)
-    .bind(&owner_ref)
-    .execute(database.database.pool())
-    .await?;
-    let configuration = Config::from_environment([
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", "Iv1.configured-app"),
-        (
-            "RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET",
-            "synthetic-oauth-client-secret",
-        ),
-    ])?;
-    let app = configuration
-        .github_oauth
-        .credentials()
-        .ok_or_else(|| std::io::Error::other("OAuth configuration must be complete"))?;
-    let key = CredentialKey::from_hex(OAUTH_KEY_HEX, "key-2026-08")?;
-    register_oauth(
-        &database.database,
-        account_id,
-        SecretString::from("oauth-access-token"),
-        &key,
-        &VerifiedGithubAccount {
-            provider_user_id,
-            login: format!("login-{provider_user_id}"),
-            granted_scopes: vec!["repo".to_owned()],
-            permissions: ratatoskr_github_catalog::TokenPermissions::default(),
-        },
-        &app,
-    )
-    .await?;
-    Ok(OAuthFixture {
-        database,
-        tenant,
-        owner_ref,
-        key,
-        app,
-    })
-}
-
-async fn revoke_answering(
-    status: u16,
-    expected_calls: u64,
-) -> Result<MockServer, wiremock::MockServer> {
-    let server = MockServer::start().await;
-    Mock::given(method("DELETE"))
-        .and(path("/applications/Iv1.configured-app/grant"))
-        .respond_with(ResponseTemplate::new(status))
-        .expect(expected_calls)
-        .mount(&server)
-        .await;
-    Ok(server)
-}
-
-#[tokio::test]
-async fn redelivered_erasure_returns_the_recorded_outcome() -> Result<(), Box<dyn std::error::Error>>
-{
-    let fixture = oauth_fixture(61).await?;
-    let server = revoke_answering(500, 1).await.map_err(|_| "mock server")?;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
-        operation_id: OperationId::new_v7(),
-        extensions: Extensions::default(),
-    };
-
-    let first = erase_account(
-        &fixture.database.database,
-        &github,
-        Some(&fixture.key),
-        Some(&fixture.app),
-        fixture.tenant,
-        &request,
-    )
-    .await?;
-    let second = erase_account(
-        &fixture.database.database,
-        &github,
-        Some(&fixture.key),
-        Some(&fixture.app),
-        fixture.tenant,
-        &request,
-    )
-    .await?;
+    let first = erase_account(&database.database, tenant, &request).await?;
+    let second = erase_account(&database.database, tenant, &request).await?;
 
     assert_eq!(
         first.outcome,
@@ -421,109 +147,66 @@ async fn redelivered_erasure_returns_the_recorded_outcome() -> Result<(), Box<dy
         "a redelivery must return the recorded outcome, not recompute it from surviving state"
     );
     assert_eq!(second.operation_id, request.operation_id);
-    server.verify().await;
-    let ledger: Vec<(String,)> =
-        sqlx::query_as("select outcome from github_catalog.account_erasure_operations")
-            .fetch_all(fixture.database.database.pool())
+    let ledger: Vec<String> =
+        sqlx::query_scalar("select outcome from github_catalog.account_erasure_operations")
+            .fetch_all(database.database.pool())
             .await?;
-    assert_eq!(
-        ledger,
-        vec![("incomplete_external_grant_revocation".to_owned(),)]
-    );
-    fixture.database.cleanup().await?;
+    assert_eq!(ledger, ["incomplete_external_grant_revocation"]);
+    database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn a_reused_operation_id_for_a_different_owner_is_a_mismatch()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = oauth_fixture(62).await?;
-    let server = MockServer::start().await;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
-        operation_id: OperationId::new_v7(),
-        extensions: Extensions::default(),
-    };
-    erase_account(
-        &fixture.database.database,
-        &github,
-        None,
-        None,
-        fixture.tenant,
-        &request,
-    )
-    .await?;
+async fn a_reused_operation_id_for_a_different_owner_is_a_mismatch() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let tenant = connected_owner(&database).await?;
+    let request = request();
+    erase_account(&database.database, tenant, &request).await?;
     let stranger = TenantRef::parse(&format!("user:{}", Uuid::now_v7()))?;
 
-    let reused = erase_account(
-        &fixture.database.database,
-        &github,
-        None,
-        None,
-        stranger,
-        &request,
-    )
-    .await;
+    let reused = erase_account(&database.database, stranger, &request).await;
 
     assert!(
         matches!(reused, Err(AccountErasureError::OperationOwnerMismatch)),
         "a reused operation id must be refused, got {reused:?}"
     );
-    fixture.database.cleanup().await?;
+    database.cleanup().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn ledger_row_commits_atomically_with_owner_data() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = oauth_fixture(64).await?;
+async fn ledger_row_commits_atomically_with_owner_data() -> TestResult {
+    let database = TestDatabase::create().await?;
+    let tenant = connected_owner(&database).await?;
     sqlx::query(
         "create function github_catalog.fail_after_ledger() returns trigger language plpgsql as
          $$ begin raise exception 'injected failure after the ledger insert'; end $$",
     )
-    .execute(fixture.database.database.pool())
+    .execute(database.database.pool())
     .await?;
     sqlx::query(
         "create trigger fail_after_ledger after insert on github_catalog.account_erasure_operations
          for each row execute function github_catalog.fail_after_ledger()",
     )
-    .execute(fixture.database.database.pool())
+    .execute(database.database.pool())
     .await?;
-    let server = revoke_answering(204, 1).await.map_err(|_| "mock server")?;
-    let github = ReqwestGithubApi::for_base_url(&server.uri())?;
-    let request = AccountErasureRequested {
-        operation_id: OperationId::new_v7(),
-        extensions: Extensions::default(),
-    };
 
-    let result = erase_account(
-        &fixture.database.database,
-        &github,
-        Some(&fixture.key),
-        Some(&fixture.app),
-        fixture.tenant,
-        &request,
-    )
-    .await;
+    let result = erase_account(&database.database, tenant, &request()).await;
 
     assert!(
         result.is_err(),
         "the injected failure must fail the erasure"
     );
-    let accounts: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.github_accounts where owner_ref = $1",
-    )
-    .bind(&fixture.owner_ref)
-    .fetch_one(fixture.database.database.pool())
-    .await?;
     let ledger: i64 =
         sqlx::query_scalar("select count(*) from github_catalog.account_erasure_operations")
-            .fetch_one(fixture.database.database.pool())
+            .fetch_one(database.database.pool())
             .await?;
     assert_eq!(
-        accounts, 1,
+        left(&database).await?,
+        (1, 1),
         "the owner data deletion must roll back with the ledger"
     );
     assert_eq!(ledger, 0, "the ledger row must roll back with the deletion");
-    fixture.database.cleanup().await?;
+    database.cleanup().await?;
     Ok(())
 }

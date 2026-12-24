@@ -32,7 +32,7 @@ It does **not** execute `git clone`, manage local disk paths, create bundles, re
 
 ## Core responsibilities
 
-- GitHub account connection through fine-grained PAT or OAuth where appropriate;
+- GitHub account connection through a personal access token, fine-grained or classic;
 - encrypted credential lifecycle and scope auditing;
 - repository identity and mutable aliases;
 - starred-repository synchronization;
@@ -104,8 +104,8 @@ pending_sync_commands
 
 Repository identity, aliases, metadata projection with conditional requests,
 per-token rate-limit accounting, bounded revision history, encrypted replacement
-credentials, action replay, and mutation auditing are implemented. The OAuth authorization flow and
-rate-limit persistence remain planned.
+credentials, action replay, and mutation auditing are implemented.
+Rate-limit persistence remains planned.
 
 Typical repository metadata includes:
 
@@ -330,39 +330,19 @@ Requirements:
 - encrypted access tokens with versioned key rotation;
 - no token values in logs, traces, API responses, or events;
 - precise recording of granted scopes and account identity;
-- support for reauthorization and explicit revoke;
+- support for reauthorization;
 - separate consent for mutations;
 - provider error classification;
 - rate-limit reset persistence;
 - bounded concurrency and conditional requests.
 
-A fine-grained token with minimal repository access is preferred where it satisfies the use case. OAuth credentials remain behind the same account-connection boundary.
+A fine-grained token with minimal repository access is preferred where it satisfies the use case. A personal access token is the only way to connect an account; there is no OAuth flow.
 
 An operator creates the account of a Ratatoskr user with `connect-pat <user-uuid>` and replaces its token with `reconnect-pat <account-uuid>`. Both read the token from standard input and print which permissions it lacks. [Account credentials](docs/specs/account-credential-reconnect.md) lists the smallest set of permissions and what a fine-grained token cannot do.
 
-### OAuth grant-revocation configuration
-
-GitHub Catalog can revoke an OAuth application's grant during account erasure
-only when this service has both of the following deployment settings:
-
-```text
-RATATOSKR__GITHUB_OAUTH__CLIENT_ID=<GitHub OAuth app client ID>
-RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET=<service secret reference>
-```
-
-Set both values or neither: partial configuration fails startup. The client ID
-is a non-secret application identifier; the secret reference must resolve only
-inside GitHub Catalog to `RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET`. Do not place
-either setting in browser, Platform, event, telemetry, or user-token
-configuration. On an OAuth credential issued by another app, a PAT, a missing
-OAuth configuration, or a provider error, local erasure still proceeds and the
-acknowledgement truthfully reports incomplete external grant revocation.
-
-GitHub's reference documents only 204 and 422 for the grant deletion. The revocation counts as verified on a 204, or on a 404 only when `GET /user` with the same access token then answers 401 (the token is dead, so the grant is gone); a 404 followed by any other probe answer or a probe failure, a 422 and every other status are incomplete.
-
 Telegram, Platform, Knowledge, and Vault never receive the plaintext GitHub token.
 
-Every call to GitHub is bounded by a 5 second connect timeout and a whole-exchange timeout, `RATATOSKR__PROVIDER__TIMEOUT_MS` (default 30000, 1000 to 120000). A call that exceeds its bound fails as a transport error, so a stalled provider cannot hang previews, actions or account erasure.
+Every call to GitHub is bounded by a 5 second connect timeout and a whole-exchange timeout, `RATATOSKR__PROVIDER__TIMEOUT_MS` (default 30000, 1000 to 120000). A call that exceeds its bound fails as a transport error, so a stalled provider cannot hang previews, actions or synchronization.
 
 ## Commands and events
 
@@ -388,7 +368,7 @@ All consumers are idempotent under at-least-once delivery. Commands that can mut
 
 The public client reaches this service through `ratatoskr-platform`. Planned use cases include:
 
-- connect, inspect, and revoke a GitHub account;
+- connect, inspect, and disconnect a GitHub account;
 - list and filter catalog repositories;
 - inspect repository details and analysis status;
 - add a repository in `metadata`, `track`, or `star` mode;
@@ -435,7 +415,7 @@ would emit them.
 
 ## Implementation plan
 
-The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items 1 and 3 (service foundation; repository identity and metadata), item 4 (full star snapshots with atomic authority, checkpoints, and evidenced unstars), item 5 (watermark-governed incremental scans with gap-forced rescans, recorded drift repairs, and consumption of the platform-scheduler sync command by the library), item 6 (native star-list snapshots over GraphQL with atomic list authority, evidenced membership observations, tombstones, and truncation refusal), item 7 (repository modes with validated audited transitions, plus consent-carrying idempotent star/list mutations under an authorization context with truthful partial-success reporting), item 8 (desired backup policy publication to Vault) and item 9 (metadata-delta watches and analysis requests) are implemented. Item 2 is partly implemented: replacement PATs and OAuth tokens are stored encrypted with recorded scopes, and OAuth grant revocation runs during account erasure, but the OAuth PKCE authorization flow is planned.
+The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items 1 and 3 (service foundation; repository identity and metadata), item 4 (full star snapshots with atomic authority, checkpoints, and evidenced unstars), item 5 (watermark-governed incremental scans with gap-forced rescans, recorded drift repairs, and consumption of the platform-scheduler sync command by the library), item 6 (native star-list snapshots over GraphQL with atomic list authority, evidenced membership observations, tombstones, and truncation refusal), item 7 (repository modes with validated audited transitions, plus consent-carrying idempotent star/list mutations under an authorization context with truthful partial-success reporting), item 8 (desired backup policy publication to Vault) and item 9 (metadata-delta watches and analysis requests) are implemented. Item 2 is implemented: personal access tokens are stored encrypted with recorded scopes and permissions.
 
 ## Workspace integration
 
@@ -443,6 +423,6 @@ The `ratatoskr-workspace` repository pins this repository as the `repos/github` 
 
 ## Project status
 
-Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT and OAuth credential storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`, and four supervised consumers read the Knowledge and Vault results and Platform's sync commands under this service's own NATS identity and inbox prefix. Account erasure, including OAuth grant revocation, is implemented as a library operation with tests.
+Implemented and gated by CI: the process foundation (strict configuration, telemetry, operator health routes, one owned schema); repository identity and metadata; full snapshots, incremental scans and native star-list snapshots; repository modes with audited transitions; authorized idempotent star and list mutations with partial-success outcomes; encrypted PAT storage with the `connect-pat` and `reconnect-pat` operator commands; the Edge-authenticated domain API (`/v1/capabilities`, repository preview and the confirmed `metadata`/`track`/`star` actions with durable replay); the bearer-authorized internal route that serves stored README bytes to Knowledge; watches, where a `track` action registers a metadata-delta watch and a periodic observer re-evaluates watched repositories; desired backup policy publication to Vault; time-bounded provider calls; and the fleet bus, where an outbox relay publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1` and `evt.platform.operation.reported.v1`, and four supervised consumers read the Knowledge and Vault results and Platform's sync commands under this service's own NATS identity and inbox prefix. Account erasure is implemented as a library operation with tests. It deletes the stored token and reports that the token stays valid at GitHub until its owner deletes it.
 
-Not implemented: the NATS transport of account erasure, the OAuth PKCE authorization flow, and an internet-facing API. Sections above that describe those parts are planned architecture, not behavior.
+Not implemented: the NATS transport of account erasure and an internet-facing API. Sections above that describe those parts are planned architecture, not behavior.

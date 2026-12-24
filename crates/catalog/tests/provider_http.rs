@@ -518,13 +518,6 @@ async fn a_stalled_provider_times_out() -> Result<(), Box<dyn std::error::Error>
         .await;
     let gateway =
         ReqwestGithubApi::for_base_url(&server.uri())?.with_timeout(Duration::from_millis(300))?;
-    let oauth_app = ratatoskr_github_catalog::Config::from_environment([
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_ID", "Iv1.configured-app"),
-        ("RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET", "synthetic-secret"),
-    ])?
-    .github_oauth
-    .credentials()
-    .ok_or("the OAuth configuration must be complete")?;
 
     let started = Instant::now();
     let results = [
@@ -536,21 +529,12 @@ async fn a_stalled_provider_times_out() -> Result<(), Box<dyn std::error::Error>
             .fetch_readme(None, "acme", "widgets", None)
             .await
             .err(),
-        gateway
-            .revoke_oauth_grant(&oauth_app, &SecretString::from("token"))
-            .await
-            .err(),
         gateway.authenticate_pat("token").await.err(),
     ];
 
-    for (call, error) in [
-        "fetch_repository",
-        "fetch_readme",
-        "revoke_oauth_grant",
-        "authenticate_pat",
-    ]
-    .into_iter()
-    .zip(results)
+    for (call, error) in ["fetch_repository", "fetch_readme", "authenticate_pat"]
+        .into_iter()
+        .zip(results)
     {
         assert!(
             matches!(&error, Some(ProviderError::Transport(source)) if source.is_timeout()),
@@ -559,7 +543,7 @@ async fn a_stalled_provider_times_out() -> Result<(), Box<dyn std::error::Error>
     }
     assert!(
         started.elapsed() < Duration::from_secs(3),
-        "four calls took {:?}",
+        "three calls took {:?}",
         started.elapsed()
     );
     Ok(())

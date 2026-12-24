@@ -2,7 +2,7 @@
 
 ## Inbound
 
-Account connect/refresh/revoke, sync, repository add/mode/star/list/watch/policy commands; provider callbacks; schedule triggers; operation context.
+Account connect/reconnect, sync, repository add/mode/star/list/watch/policy commands; provider callbacks; schedule triggers; operation context.
 
 ## Host-local repository API
 

@@ -16,7 +16,7 @@ RATATOSKR__STORAGE__DATABASE_URL=postgres://ratatoskr_github:CHANGE-ME@127.0.0.1
 # RATATOSKR__PROVIDER__BASE_URL=https://api.github.com
 RATATOSKR__PROVIDER__TIMEOUT_MS=30000
 
-# Encrypted storage of replacement PATs and OAuth tokens. SECRET: 64 hexadecimal characters (32 bytes). Both keys are set together or neither is.
+# Encrypted storage of personal access tokens. SECRET: 64 hexadecimal characters (32 bytes). Both keys are set together or neither is.
 RATATOSKR__CREDENTIALS__ENCRYPTION_KEY_HEX=CHANGE-ME
 # Non-secret label of that key, stored with each credential.
 RATATOSKR__CREDENTIALS__KEY_VERSION=key-1
@@ -35,7 +35,3 @@ RATATOSKR__INTERNAL__READER_SERVICE_SECRET=CHANGE-ME
 RATATOSKR__WATCH__OBSERVE_INTERVAL_SECONDS=3600
 # Repositories one pass observes, least recently observed first (1 to 100).
 RATATOSKR__WATCH__BATCH=10
-
-# Optional: the OAuth application whose grant account erasure revokes. Set both or neither. Without them an OAuth credential is erased locally and the acknowledgement reports incomplete external revocation.
-# RATATOSKR__GITHUB_OAUTH__CLIENT_ID=CHANGE-ME
-# RATATOSKR__GITHUB_OAUTH__CLIENT_SECRET=CHANGE-ME
