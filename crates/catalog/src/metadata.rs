@@ -17,6 +17,7 @@ use ratatoskr_identifiers::{
 };
 
 use crate::database::{Database, PersistenceError};
+use crate::profiles::{confirm_profile_in_tx, record_profile_in_tx};
 use crate::provider::ProviderRepositoryBody;
 
 /// How many most recent revisions stay retained per repository.
@@ -151,6 +152,7 @@ pub async fn apply_fresh_source(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    record_profile_in_tx(&mut transaction, body).await?;
     if current_hash.as_deref() == Some(source_digest.hex.as_str()) {
         sqlx::query("update github_catalog.repository_metadata set fetched_at = now() where repository_id = $1")
             .bind(repository_id)
@@ -344,12 +346,18 @@ pub async fn apply_not_modified(
     database: &Database,
     repository_id: Uuid,
 ) -> Result<(), PersistenceError> {
+    let mut transaction = database
+        .pool()
+        .begin()
+        .await
+        .map_err(PersistenceError::Query)?;
     sqlx::query(
         "update github_catalog.repository_metadata set fetched_at = now() where repository_id = $1",
     )
     .bind(repository_id)
-    .execute(database.pool())
+    .execute(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
-    Ok(())
+    confirm_profile_in_tx(&mut transaction, repository_id).await?;
+    transaction.commit().await.map_err(PersistenceError::Query)
 }

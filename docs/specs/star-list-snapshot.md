@@ -9,7 +9,7 @@ How the catalog mirrors GitHub's native star lists and the repositories in them.
 - A checkpoint with the continuation token is written after each stored page. An interrupted run continues from that token and never fetches a finished page again.
 - Every listed repository gets its identity before the lists change.
 - A list with more items than one provider page is a truncated listing. The run fails and names the list, the staging rows go, and nothing from the run is applied.
-- A failed or incomplete run records its reason and leaves the lists and memberships as they were.
+- A failed or incomplete run records its reason and a [failure code](catalog-read-api.md#account), and leaves the lists and memberships as they were.
 
 Tests: `crates/catalog/tests/list_snapshot_flow.rs`.
 

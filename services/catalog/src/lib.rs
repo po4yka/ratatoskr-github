@@ -16,6 +16,7 @@ use axum::routing::get;
 pub mod bus;
 pub mod observer;
 mod readme_blobs;
+mod reads;
 mod relay;
 mod repository_action_attempts;
 mod repository_api;

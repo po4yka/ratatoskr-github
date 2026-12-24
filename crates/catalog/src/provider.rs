@@ -228,6 +228,9 @@ pub struct ProviderRepositoryBody {
     /// The stargazer count.
     #[serde(rename = "stargazers_count")]
     pub stargazers: i64,
+    /// The fork count, if the payload has one.
+    #[serde(rename = "forks_count")]
+    pub forks: Option<i64>,
     /// The topic list, empty when absent.
     #[serde(default)]
     pub topics: Vec<String>,

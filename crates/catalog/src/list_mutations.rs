@@ -9,6 +9,7 @@ use crate::mutations::{
     finish_with_replay_guard, resolve_node,
 };
 use crate::provider_mutations::MutationApi;
+use crate::user_repositories::enter_account_repositories_in_tx;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MembershipChange {
@@ -109,6 +110,14 @@ pub(crate) async fn execute_list_membership<G: MutationApi>(
         repository.provider_repository_id,
     )
     .await?;
+    if matches!(change, MembershipChange::Add) {
+        enter_account_repositories_in_tx(
+            &mut transaction,
+            runtime.context.account_id,
+            &[(repository_id, time::OffsetDateTime::now_utc())],
+        )
+        .await?;
+    }
     converge_membership_projection(&mut transaction, list_id, repository_id, change).await?;
 
     let inserted = insert_audit_row(

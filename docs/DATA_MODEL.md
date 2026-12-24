@@ -5,6 +5,8 @@
 - `github_accounts` with status and the granted, missing and unverified permissions, and encrypted `github_account_credentials`. Rate-limit state is held in memory.
 - `repositories`, `repository_aliases` (with live/superseded status and redirect targets), owner/visibility/metadata revisions.
 - `repository_metadata`, one current projection plus conditional-request validator, and `repository_metadata_revisions`, raw observed bodies pruned to a bounded recent window.
+- `repository_profiles`, what GitHub last said about a repository, for the read routes. It is not the analysed source.
+- `user_repositories`, when a repository entered the catalog of a user. It gives the listing a stable order and is deleted with the account.
 - `repository_readme_blobs`, the exact README bytes under their SHA-256 digest.
 - `sync_runs`, `sync_checkpoints`, and the staging tables `snapshot_items` and `list_snapshot_items`.
 - `star_observations`, `current_star_state`, `star_watermarks`, `reconciliation_repairs`.

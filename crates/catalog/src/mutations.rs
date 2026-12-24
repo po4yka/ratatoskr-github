@@ -19,6 +19,7 @@ use crate::mutation_trail::{
 use crate::provider::{ProviderError, TokenPermission, allows_star_write};
 use crate::provider_mutations::MutationApi;
 use crate::rate_limit::{RateLimitLedger, TokenRef};
+use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// The calling product flow that owns the confirmation UX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -632,6 +633,12 @@ async fn apply_star_projection(
 ) -> Result<(), PersistenceError> {
     match direction {
         StarDirection::Add => {
+            enter_account_repositories_in_tx(
+                transaction,
+                account_id,
+                &[(repository_id, time::OffsetDateTime::now_utc())],
+            )
+            .await?;
             sqlx::query(
                 "insert into github_catalog.current_star_state
                      (account_id, repository_id, starred, starred_at, last_observed_at)

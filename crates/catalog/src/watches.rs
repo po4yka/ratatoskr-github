@@ -17,6 +17,7 @@ use crate::database::{Database, PersistenceError};
 use crate::envelopes::{
     ANALYSIS_REQUESTED_SUBJECT, EnvelopeBuildError, analysis_requested_envelope,
 };
+use crate::user_repositories::enter_owner_repositories_in_tx;
 
 const REQUESTED_CONTRACT: &str = "repository_analysis";
 const COMPLETED_SUBJECT: &str = "evt.knowledge.repository_analysis.completed.v1";
@@ -162,6 +163,12 @@ pub async fn register_repository_analysis_watch(
     };
     // An unevaluated registration keeps the checkpoint of a watch that already has one, so a
     // repeated track never discards what the watch has evaluated.
+    enter_owner_repositories_in_tx(
+        &mut tx,
+        &owner.to_string(),
+        &[(repository_id, OffsetDateTime::now_utc())],
+    )
+    .await?;
     let watch_id: Uuid = sqlx::query_scalar(
         "insert into github_catalog.repository_watches
              (watch_id, owner_ref, repository_id, trigger_type, downstream_action,
@@ -196,15 +203,33 @@ pub async fn set_repository_analysis_watch_enabled(
     watch_id: Uuid,
     enabled: bool,
 ) -> Result<(), WatchError> {
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .map_err(PersistenceError::Query)?;
+    let watched: Option<(String, Uuid)> = sqlx::query_as(
+        "select owner_ref, repository_id from github_catalog.repository_watches
+         where watch_id = $1 for update",
+    )
+    .bind(watch_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(PersistenceError::Query)?;
+    if let (true, Some((owner_ref, repository_id))) = (enabled, watched) {
+        let entry = (repository_id, OffsetDateTime::now_utc());
+        enter_owner_repositories_in_tx(&mut tx, &owner_ref, &[entry]).await?;
+    }
     sqlx::query(
         "update github_catalog.repository_watches set enabled = $2, updated_at = now()
          where watch_id = $1",
     )
     .bind(watch_id)
     .bind(enabled)
-    .execute(database.pool())
+    .execute(&mut *tx)
     .await
     .map_err(PersistenceError::Query)?;
+    tx.commit().await.map_err(PersistenceError::Query)?;
     Ok(())
 }
 

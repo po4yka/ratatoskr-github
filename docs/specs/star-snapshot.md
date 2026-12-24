@@ -9,7 +9,7 @@ A sync command starts the scans ([sync-scheduling](sync-scheduling.md)). The ser
 ## Runs
 
 - Each attempt is a row in `sync_runs` with its mode (`full` or `incremental`), start and finish time and status: `running`, `completed`, `failed` or `cancelled`.
-- A completed run stores the number of pages, items, additions and unstars. A failed run stores its reason and no success statistics.
+- A completed run stores the number of pages, items, additions and unstars. A failed run stores its reason, a [failure code](catalog-read-api.md#account) for the user and no success statistics.
 - Every page takes a unit of the shared rate budget first. When the budget refuses, the run pauses: it stays open, and no star changes.
 - A checkpoint is written after each stored page. An interrupted run continues at the next page and never fetches a finished page again.
 

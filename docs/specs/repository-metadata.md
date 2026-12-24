@@ -18,6 +18,15 @@ The current metadata of each repository, its README, and a short history of what
 
 Tests: `crates/catalog/tests/metadata.rs`, `crates/catalog/tests/observe_flow.rs`.
 
+## Profile
+
+- `repository_profiles` holds what GitHub last said about a repository, for the [read routes](catalog-read-api.md): description, language, stars, forks, last push and the time of the fetch.
+- Every page of a starred listing, full or incremental, and every fresh metadata answer replaces it. That needs no extra request. An unchanged (`304`) answer moves the time of the fetch.
+- An incremental scan stops at the first known star, so only a full snapshot or an observation refreshes an older star.
+- A profile makes no revision and no analysis request, and it proves nothing about a star. A run that fails later keeps the profiles of the pages it read.
+
+Tests: `crates/catalog/tests/user_catalog.rs`.
+
 ## README
 
 - After a fresh metadata answer the catalog asks for the README, also with a conditional request. That request takes its own unit of the rate budget. When the budget refuses it, nothing of the observation is applied.

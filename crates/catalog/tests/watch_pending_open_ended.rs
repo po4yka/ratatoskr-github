@@ -52,6 +52,7 @@ fn body(description: &str) -> ProviderRepositoryBody {
         description: Some(description.to_owned()),
         language: Some("Rust".to_owned()),
         stargazers: 3,
+        forks: None,
         topics: Vec::new(),
         default_branch: Some("main".to_owned()),
         pushed_at: Some("2026-08-27T00:00:00Z".to_owned()),

@@ -11,8 +11,10 @@ use uuid::Uuid;
 
 use crate::database::Database;
 use crate::identity::{AliasKind, IdentityError, apply_alias_observation, upsert_repository};
-use crate::provider::GithubApi;
+use crate::profiles::record_profile_in_tx;
+use crate::provider::{GithubApi, ProviderError};
 use crate::rate_limit::{AcquireError, RateLimitLedger, TokenRef};
+use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// What one full-snapshot attempt established.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +90,7 @@ where
         let reply = match gateway.list_starred(None, page).await {
             Ok(reply) => reply,
             Err(error) => {
-                fail_run(database, run_id, &error.to_string()).await?;
+                fail_run(database, run_id, &RunFailure::provider(&error)).await?;
                 return Ok(FullSnapshotOutcome::Failed { run_id });
             }
         };
@@ -208,6 +210,7 @@ async fn record_page(
         .execute(&mut *transaction)
         .await
         .map_err(crate::database::PersistenceError::Query)?;
+        record_profile_in_tx(&mut transaction, &item.repo).await?;
     }
     sqlx::query(
         "insert into github_catalog.sync_checkpoints (checkpoint_id, sync_run_id, next_page)
@@ -243,13 +246,34 @@ fn item_count_as_i32(items: &[crate::provider::StarredItem]) -> i32 {
     i32::try_from(items.len()).unwrap_or(i32::MAX)
 }
 
+/// Why a run failed: the reason for the operator, and the part that a user may see.
+pub(crate) struct RunFailure<'a> {
+    pub(crate) reason: String,
+    pub(crate) code: &'static str,
+    /// The star list that caused the failure.
+    pub(crate) list_name: Option<&'a str>,
+}
+
+impl RunFailure<'_> {
+    pub(crate) fn provider(error: &ProviderError) -> Self {
+        Self {
+            reason: error.to_string(),
+            code: match error {
+                ProviderError::Unauthorized | ProviderError::PermissionMissing => "access_refused",
+                _ => "provider_unavailable",
+            },
+            list_name: None,
+        }
+    }
+}
+
 /// Terminates a run as failed: the failure reason is recorded, the dead
 /// run's staging is cleared so it cannot leak into later runs, and star
 /// authority is deliberately untouched.
 pub(crate) async fn fail_run(
     database: &Database,
     run_id: Uuid,
-    reason: &str,
+    failure: &RunFailure<'_>,
 ) -> Result<(), crate::database::PersistenceError> {
     let mut transaction = database
         .pool()
@@ -258,11 +282,14 @@ pub(crate) async fn fail_run(
         .map_err(crate::database::PersistenceError::Query)?;
     sqlx::query(
         "update github_catalog.sync_runs
-         set status = 'failed', finished_at = now(), failure_reason = $2
+         set status = 'failed', finished_at = now(), failure_reason = $2, failure_code = $3,
+             failed_list_name = $4
          where sync_run_id = $1 and status = 'running'",
     )
     .bind(run_id)
-    .bind(reason)
+    .bind(&failure.reason)
+    .bind(failure.code)
+    .bind(failure.list_name)
     .execute(&mut *transaction)
     .await
     .map_err(crate::database::PersistenceError::Query)?;
@@ -304,6 +331,7 @@ async fn apply_authority_and_complete(
     // Restore repairs must be captured before the promotion flips the very
     // state they describe.
     record_restore_repairs(&mut transaction, run_id, account_id).await?;
+    enter_seen_repositories(&mut transaction, run_id, account_id).await?;
     promote_seen_repositories(&mut transaction, run_id, account_id).await?;
     let unstar_count = unstar_absent_repositories(&mut transaction, run_id, account_id).await?;
     reanchor_watermark(&mut transaction, run_id, account_id).await?;
@@ -317,6 +345,27 @@ async fn apply_authority_and_complete(
         .map_err(crate::database::PersistenceError::Query)?;
 
     Ok((pages_processed, items_observed, additions, unstar_count))
+}
+
+/// Gives every listed repository its place in the user's catalog, before the promotion makes it
+/// visible.
+async fn enter_seen_repositories(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+    account_id: Uuid,
+) -> Result<(), crate::database::PersistenceError> {
+    let seen: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+        "select r.repository_id, coalesce(si.provider_starred_at, now())
+         from github_catalog.snapshot_items si
+         join github_catalog.repositories r
+             on r.provider_repository_id = si.provider_repository_id
+         where si.sync_run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(crate::database::PersistenceError::Query)?;
+    enter_account_repositories_in_tx(transaction, account_id, &seen).await
 }
 
 /// Records a named drift repair for every repository the fresh listing

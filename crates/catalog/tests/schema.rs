@@ -99,6 +99,7 @@ async fn owned_schema_applies_twice_without_cross_schema_objects()
             "repository_analysis_requests",
             "repository_metadata",
             "repository_metadata_revisions",
+            "repository_profiles",
             "repository_readme_blobs",
             "repository_watches",
             "snapshot_items",
@@ -109,6 +110,7 @@ async fn owned_schema_applies_twice_without_cross_schema_objects()
             "star_watermarks",
             "sync_checkpoints",
             "sync_runs",
+            "user_repositories",
         ]
     );
 

@@ -100,6 +100,9 @@ create unique index if not exists repository_aliases_live_identity_key
 create index if not exists repository_aliases_value_lookup
     on github_catalog.repository_aliases (alias_kind, alias_value);
 
+create index if not exists repository_aliases_repository_idx
+    on github_catalog.repository_aliases (repository_id, alias_kind, created_at desc);
+
 -- One current metadata projection per repository plus conditional-request state; raw observed
 -- bodies live in repository_metadata_revisions and are pruned to a bounded recent window.
 create table if not exists github_catalog.repository_metadata (
@@ -122,6 +125,31 @@ create table if not exists github_catalog.repository_metadata (
     constraint repository_metadata_readme_revision_is_object
         check (jsonb_typeof(readme_revision) = 'object')
 );
+
+-- What GitHub last said about a repository, from a starred listing or from a request for the
+-- repository itself. The read routes show it. repository_metadata is the analysed source instead.
+create table if not exists github_catalog.repository_profiles (
+    repository_id    uuid primary key references github_catalog.repositories (repository_id),
+    description      text,
+    language         text,
+    stargazers_count bigint not null,
+    forks_count      bigint,
+    pushed_at        timestamptz,
+    fetched_at       timestamptz not null
+);
+
+-- When a repository entered the catalog of a user, by a star, a track or a list. The time stays the
+-- same while any of the three holds, so a reader can walk the catalog while a sync writes. The row
+-- outlives them, so it alone does not make a repository visible.
+create table if not exists github_catalog.user_repositories (
+    owner_ref     text not null,
+    repository_id uuid not null references github_catalog.repositories (repository_id),
+    added_at      timestamptz not null,
+    primary key (owner_ref, repository_id)
+);
+
+create index if not exists user_repositories_newest_idx
+    on github_catalog.user_repositories (owner_ref, added_at desc, repository_id desc);
 
 create table if not exists github_catalog.repository_metadata_revisions (
     revision_id   uuid primary key,
@@ -159,6 +187,9 @@ create table if not exists github_catalog.sync_runs (
     mode           text not null,
     status         text not null,
     failure_reason text,
+    -- The part of a failure that a user may see. failure_reason is for the operator.
+    failure_code     text,
+    failed_list_name text,
     pages_processed integer not null default 0,
     items_observed  integer not null default 0,
     additions       integer not null default 0,
@@ -176,8 +207,19 @@ create table if not exists github_catalog.sync_runs (
     constraint sync_runs_finish_matches_terminal_status
         check ((status in ('completed', 'failed', 'cancelled')) = (finished_at is not null)),
     constraint sync_runs_failure_reason_needs_failed_status
-        check ((status = 'failed') = (failure_reason is not null))
+        check ((status = 'failed') = (failure_reason is not null)),
+    constraint sync_runs_failure_code_needs_failed_status
+        check ((status = 'failed') = (failure_code is not null)),
+    constraint sync_runs_failure_code_check check (failure_code in (
+        'access_refused', 'provider_unavailable', 'ordering_gap', 'list_too_large'
+    )),
+    constraint sync_runs_failed_list_needs_its_code
+        check ((failed_list_name is null) or (failure_code = 'list_too_large'))
 );
+
+create index if not exists sync_runs_last_ended_idx
+    on github_catalog.sync_runs (account_id, mode, finished_at desc)
+    where finished_at is not null;
 
 create table if not exists github_catalog.sync_checkpoints (
     checkpoint_id uuid primary key,
@@ -284,6 +326,10 @@ create table if not exists github_catalog.star_lists (
         check ((status = 'active') or (observed_removed_at is not null))
 );
 
+create index if not exists star_lists_newest_idx
+    on github_catalog.star_lists (account_id, created_at desc, list_id desc)
+    where status = 'active';
+
 -- The current membership projection: rows persist across removals so every
 -- transition stays explainable. The provider supplies no per-item added-at,
 -- so membership timing is modeled purely as observation times.
@@ -298,6 +344,10 @@ create table if not exists github_catalog.star_list_memberships (
     constraint star_list_memberships_removal_evidence_check
         check ((member = true) or (observed_removed_at is not null))
 );
+
+create index if not exists star_list_memberships_repository_idx
+    on github_catalog.star_list_memberships (repository_id)
+    where member;
 
 -- Observations are append-only membership evidence; the projection lives in
 -- star_list_memberships. Every completed enumeration appends one row per seen
@@ -380,6 +430,9 @@ create table if not exists github_catalog.repository_analysis_requests (
     constraint repository_analysis_requests_deduplication_key
         unique (watch_id, idempotency_digest_hex, requested_contract)
 );
+
+create index if not exists repository_analysis_requests_newest_idx
+    on github_catalog.repository_analysis_requests (owner_ref, repository_id, created_at desc, request_id desc);
 
 create index if not exists repository_analysis_requests_pending_idx
     on github_catalog.repository_analysis_requests (not_before, request_id)
