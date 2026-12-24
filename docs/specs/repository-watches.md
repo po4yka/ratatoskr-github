@@ -33,6 +33,7 @@ Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watc
 - `RATATOSKR__WATCH__OBSERVE_INTERVAL_SECONDS` is the interval: default 3600, at most 604800, and 0 turns the observer off.
 - `RATATOSKR__WATCH__BATCH` is the number of repositories per pass: default 10, allowed 1 to 100.
 - Repositories that were never attempted come first, then those with the oldest attempt, then those with the oldest fetch. The attempt is recorded after every outcome, so one repository that always fails cannot block the others.
+- A repository without a live `owner/name` is skipped, because there is no name to ask GitHub for.
 - A refused rate budget ends the pass and records no attempt.
 - A repository that moved counts as a failed attempt. The observer does not follow it.
 

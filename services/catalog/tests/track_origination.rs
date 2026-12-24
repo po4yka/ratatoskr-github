@@ -6,6 +6,7 @@ mod action_support;
 use std::fmt::Write as _;
 
 use action_support::{FIRST_USER, Harness, README_TEXT, SECOND_USER, TestResult, action_request};
+use ratatoskr_github_catalog::{AliasKind, record_alias, upsert_repository};
 use sha2::{Digest as _, Sha256};
 
 const TRACK_KEY: &str = "track-origination.018f0000-0000-7000-8000-000000000b01";
@@ -144,6 +145,46 @@ async fn the_star_action_registers_no_watch() -> TestResult {
     assert_eq!(harness.count("repository_watches").await?, 0);
     assert_eq!(harness.count("repository_analysis_requests").await?, 0);
 
+    harness.database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_action_takes_the_name_that_github_gave_to_the_repository() -> TestResult {
+    let harness = Harness::start(None).await?;
+    let request = action_request("track", TRACK_KEY);
+    let target = &request["target"];
+    let former = upsert_repository(&harness.database.database, 990_001).await?;
+    for (kind, field) in [
+        (AliasKind::OwnerName, "repository_full_name"),
+        (AliasKind::HtmlUrl, "canonical_url"),
+    ] {
+        let value = target[field].as_str().ok_or("a name")?;
+        record_alias(
+            &harness.database.database,
+            former.repository_id,
+            kind,
+            value,
+        )
+        .await?;
+    }
+
+    let (status, answer) = harness.act(FIRST_USER, &request).await?;
+
+    assert_eq!(status, 200, "track answer: {answer}");
+    assert_eq!(answer["metadata"]["status"], "succeeded", "{answer}");
+    let holders: Vec<i64> = sqlx::query_scalar(
+        "select repository.provider_repository_id
+         from github_catalog.repository_aliases alias
+         join github_catalog.repositories repository using (repository_id)
+         where alias.status = 'active'",
+    )
+    .fetch_all(harness.database.database.pool())
+    .await?;
+    let numeric_id = target["github_repository_numeric_id"]
+        .as_i64()
+        .ok_or("id")?;
+    assert_eq!(holders, [numeric_id, numeric_id]);
     harness.database.cleanup().await?;
     Ok(())
 }

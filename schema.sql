@@ -97,6 +97,11 @@ create unique index if not exists repository_aliases_live_identity_key
     on github_catalog.repository_aliases (alias_kind, alias_value)
     where status = 'active';
 
+-- GitHub ignores the case of a name, so a name that moved to another repository is looked up this way.
+create index if not exists repository_aliases_live_folded_idx
+    on github_catalog.repository_aliases (alias_kind, lower(alias_value))
+    where status = 'active';
+
 create index if not exists repository_aliases_value_lookup
     on github_catalog.repository_aliases (alias_kind, alias_value);
 
@@ -476,7 +481,8 @@ create table if not exists github_catalog.backup_policies (
 
 -- One cursor serializes whole-catalog desired-policy versions and keeps the trailing debounce
 -- durable across restart. Policy bodies are audit evidence, never actual backup state. Only the erasure of
--- an account changes one: it removes the user. A fingerprint is a SHA-256 digest, and it can repeat, because
+-- an account changes one: it removes the user. A publication clears the older bodies and keeps the row, so a
+-- null document is one that was cleared. A fingerprint is a SHA-256 digest, and it can repeat, because
 -- the desired state can return to an earlier one.
 create table if not exists github_catalog.backup_policy_publication_cursor (
     scope text primary key check (scope = 'catalog'),
@@ -490,7 +496,7 @@ create table if not exists github_catalog.backup_policy_publication_cursor (
 create table if not exists github_catalog.backup_policy_publications (
     policy_version bigint primary key check (policy_version > 0),
     fingerprint text not null,
-    document jsonb not null check (jsonb_typeof(document) = 'object'),
+    document jsonb check (jsonb_typeof(document) = 'object'),
     created_at timestamptz not null default now()
 );
 create table if not exists github_catalog.backup_policy_feedback (

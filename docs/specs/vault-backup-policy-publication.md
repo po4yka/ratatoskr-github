@@ -21,7 +21,7 @@ Tests: `crates/catalog/tests/backup_policy.rs`, `crates/catalog/tests/backup_pol
   - a track action, a mode request, and a confirmed new star or unstar;
   - the end of a full star snapshot and of a star list snapshot, and each star that an incremental scan stores;
   - a list filing or a list removal, and a watch that is registered, enabled or paused;
-  - a new `owner/name` of a repository;
+  - a new `owner/name` of a repository, or its loss to another repository;
   - every account erasure.
 - A change of one repository marks the policy only when the mode of the repository is `auto` or `tracked`.
 - Publication waits until 60 s have passed since the last mark. Several changes in that time give one publication, built from the state at that moment.
@@ -44,6 +44,14 @@ Tests: `crates/catalog/tests/backup_policy_source.rs`.
 - An account erasure removes the user id from every stored policy. The version, the fingerprint and the other content stay.
 - It also deletes each policy command in the outbox that names the user, sent or not, and it always leads to a new version after such a deletion. That version does not name the user.
 - A publication that runs at the same time finishes first, and the erasure then covers its result too.
+
+Tests: `crates/catalog/tests/backup_policy_source.rs`.
+
+## Stored documents
+
+- The catalog keeps the document of the newest 20 versions and of the version that Vault applied last according to its feedback. The transaction that publishes a version clears the older ones.
+- A cleared version keeps its row with the version, the digest and the time. A cleared document does not come back when Vault applies its version later.
+- Nothing reads a stored document. It is evidence for a person.
 
 Tests: `crates/catalog/tests/backup_policy_source.rs`.
 
