@@ -14,6 +14,9 @@ use uuid::Uuid;
 use crate::database::{Database, PersistenceError};
 use crate::envelopes::{EnvelopeBuildError, Report, enqueue_operation_report};
 
+/// The only producer of the command.
+const PRODUCER: &str = "ratatoskr-platform";
+
 /// What the delivery of one command changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptedSyncCommand {
@@ -140,6 +143,9 @@ fn parse(bytes: &[u8]) -> Result<Request, SyncCommandError> {
         .map_err(|_| SyncCommandError::Invalid("it is not a command envelope"))?;
     if envelope.command_type.to_wire() != GitHubSyncRequested::COMMAND_TYPE {
         return Err(SyncCommandError::Invalid("command_type is not a sync"));
+    }
+    if envelope.producer.as_str() != PRODUCER {
+        return Err(SyncCommandError::Invalid("producer is not Platform"));
     }
     let operation = OperationId::try_from(&envelope.aggregate_id)
         .map_err(|_| SyncCommandError::Invalid("aggregate_id is not an operation"))?;

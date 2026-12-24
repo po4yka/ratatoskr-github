@@ -14,7 +14,7 @@ How a command from Platform's scheduler starts a synchronization, and what the P
 - The service reads the durable `ratatoskr_github_sync_requests`. [github-bus-and-capabilities](github-bus-and-capabilities.md) has its configuration.
 - One transaction stores the inbox row, the row in `pending_sync_commands` and the first operation report. The message is acknowledged after the commit and before any scan, so a scan is never limited by the acknowledgement wait.
 - The same command id again is a duplicate: no second scan and no second report.
-- A message that is not a valid envelope, or that names no user or no operation, is terminated without a row, because nobody can be told.
+- A message that is not a valid envelope, that has another producer than `ratatoskr-platform`, or that names no user or no operation, is terminated. It leaves no row and no report.
 - A payload outside the contract, and a user without a connected account, get a `failed` report and no scan.
 
 ## Execution

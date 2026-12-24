@@ -46,7 +46,7 @@ The service verifies four durables at start and never creates one. A missing dur
 | `ratatoskr_events` | `ratatoskr_github_analysis_completed` | `evt.knowledge.repository_analysis.completed.v1` | `ratatoskr-knowledge` |
 | `ratatoskr_events` | `ratatoskr_github_analysis_failed` | `evt.knowledge.repository_analysis.failed.v1` | `ratatoskr-knowledge` |
 | `ratatoskr_events` | `ratatoskr_github_policy_acknowledged` | `evt.vault.backup_policy.acknowledged.v1` | `ratatoskr-vault` |
-| `ratatoskr_commands` | `ratatoskr_github_sync_requests` | `cmd.github.sync.requested.v1` | Platform; the envelope names no producer |
+| `ratatoskr_commands` | `ratatoskr_github_sync_requests` | `cmd.github.sync.requested.v1` | `ratatoskr-platform` |
 
 - The expected configuration is pull, explicit acknowledgement, an ack wait of 30 s (300 s for `ratatoskr_github_sync_requests`), deliver all, and unlimited deliveries.
 - A message is acknowledged only after its outcome is committed. The inbox key is the envelope event id or command id, so a redelivery changes nothing.

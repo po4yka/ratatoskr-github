@@ -549,6 +549,8 @@ async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> T
         changed("aggregate_id", json!(format!("job:{OPERATION}"))),
         changed("aggregate_id", json!(null)),
         changed("schema_version", json!(2)),
+        changed("producer", json!("ratatoskr-knowledge")),
+        changed("producer", json!(null)),
         changed("payload", json!(null)),
         changed("tenant_id", json!(format!("team:{USER}"))),
         changed("tenant_id", json!(null)),
