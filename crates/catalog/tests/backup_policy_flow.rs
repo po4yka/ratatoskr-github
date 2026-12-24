@@ -9,9 +9,9 @@ use ratatoskr_backup_contracts::{
     PolicyAcknowledged, PolicyOutcome, PolicyRejectionCode, PolicyRejectionReason,
 };
 use ratatoskr_github_catalog::{
-    BackupPolicyInput, FeedbackOutcome, PublicationOutcome, derive_backup_policy,
-    latest_backup_policy_feedback, mark_backup_policy_dirty, publish_due_backup_policy,
-    record_backup_policy_acknowledgment, test_support::TestDatabase,
+    BackupPolicyInput, PublicationOutcome, derive_backup_policy, latest_backup_policy_feedback,
+    mark_backup_policy_dirty, publish_due_backup_policy, record_backup_policy_acknowledgment,
+    test_support::TestDatabase,
 };
 use ratatoskr_identifiers::{EntityRef, Extensions};
 use time::format_description::well_known::Rfc3339;
@@ -65,7 +65,7 @@ async fn published_policy_versions_advance_only_when_derived_state_changes() {
             .expect("first"),
         PublicationOutcome::Published { policy_version: 1 }
     );
-    let exclusions: serde_json::Value = sqlx::query_scalar("select payload->'payload'->'policy'->'repositories'->0->'exclusions' from github_catalog.outbox_events where subject = 'cmd.vault.backup_policy.apply_requested.v1'")
+    let exclusions: serde_json::Value = sqlx::query_scalar("select payload->'payload'->'policy'->'repositories'->0->'exclusions' from github_catalog.outbox where subject = 'cmd.vault.backup_policy.apply_requested.v1'")
         .fetch_one(fixture.database.pool()).await.expect("published exclusions");
     assert_eq!(exclusions[0]["expression"], "refs/heads/scratch/*");
     assert_eq!(
@@ -87,7 +87,7 @@ async fn published_policy_versions_advance_only_when_derived_state_changes() {
             .expect("second"),
         PublicationOutcome::Published { policy_version: 2 }
     );
-    let count: i64 = sqlx::query_scalar("select count(*) from github_catalog.outbox_events where subject = 'cmd.vault.backup_policy.apply_requested.v1'").fetch_one(fixture.database.pool()).await.expect("count");
+    let count: i64 = sqlx::query_scalar("select count(*) from github_catalog.outbox where subject = 'cmd.vault.backup_policy.apply_requested.v1'").fetch_one(fixture.database.pool()).await.expect("count");
     assert_eq!(count, 2);
     fixture.cleanup().await.expect("cleanup");
 }
@@ -135,18 +135,19 @@ async fn rejected_acknowledgment_is_recorded_once_under_redelivery() {
         extensions: Extensions::default(),
     };
     let message_id = Uuid::now_v7();
-    assert_eq!(
-        record_backup_policy_acknowledgment(&fixture.database, message_id, &acknowledgment)
+    let mut connection = fixture.database.pool().acquire().await.expect("connection");
+    for _delivery in 0..2 {
+        record_backup_policy_acknowledgment(&mut connection, message_id, &acknowledgment)
             .await
-            .expect("record"),
-        FeedbackOutcome::Recorded
-    );
-    assert_eq!(
-        record_backup_policy_acknowledgment(&fixture.database, message_id, &acknowledgment)
+            .expect("record");
+    }
+    let recorded: i64 =
+        sqlx::query_scalar("select count(*) from github_catalog.backup_policy_feedback")
+            .fetch_one(&mut *connection)
             .await
-            .expect("duplicate"),
-        FeedbackOutcome::Duplicate
-    );
+            .expect("count");
+    assert_eq!(recorded, 1);
+    drop(connection);
     let feedback = latest_backup_policy_feedback(&fixture.database)
         .await
         .expect("feedback")

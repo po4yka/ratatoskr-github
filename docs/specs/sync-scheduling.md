@@ -14,7 +14,7 @@ How a command from Platform's scheduler starts a synchronization, and what the P
 - The service reads the durable `ratatoskr_github_sync_requests`. [github-bus-and-capabilities](github-bus-and-capabilities.md) has its configuration.
 - One transaction stores the inbox row, the row in `pending_sync_commands` and the first operation report. The message is acknowledged after the commit and before any scan, so a scan is never limited by the acknowledgement wait.
 - The same command id again is a duplicate: no second scan and no second report.
-- A message that is not a valid envelope, that has another producer than `ratatoskr-platform`, or that names no user or no operation, is terminated. It leaves no row and no report.
+- A message that is not a valid envelope, that has another producer than `ratatoskr-platform`, or that names no user or no operation, is terminated. It leaves no queued command and no report.
 - A payload outside the contract, and a user without a connected account, get a `failed` report and no scan.
 
 ## Execution
@@ -25,7 +25,7 @@ How a command from Platform's scheduler starts a synchronization, and what the P
 - When the rate limit is exhausted, the command waits until the reset and then continues at the next page. A star scan that ended is not repeated.
 - A restart continues the command. The scans resume from their checkpoints.
 - A failure inside the service, such as a failed query, is retried after 30, 60, 120 and 240 seconds. The fifth one ends the command.
-- When the state of the command cannot be stored, the worker stops and the process ends with an error. The command stays queued.
+- When the state of the command cannot be stored, the worker stops, the component `sync_worker` withdraws readiness, and the worker starts again after a delay. The command stays queued.
 - A finished command leaves `pending_sync_commands`. Account erasure deletes the commands of the owner.
 
 ## Operation reports

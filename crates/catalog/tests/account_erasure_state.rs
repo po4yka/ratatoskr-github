@@ -5,10 +5,6 @@ use std::collections::BTreeSet;
 use ratatoskr_github_catalog::test_support::{
     TestDatabase, enter_user_repository, erasure_table_classification,
 };
-use ratatoskr_github_contracts::{
-    AnalysisFailureCode, RepositoryAnalysisCompleted, RepositoryAnalysisFailed,
-};
-use ratatoskr_identifiers::{EntityRef, Extensions, WireTimestamp};
 use ratatoskr_operation_contracts::AccountErasureOutcome;
 use serde_json::json;
 use uuid::Uuid;
@@ -16,102 +12,53 @@ use uuid::Uuid;
 mod erasure_support;
 
 use erasure_support::{
-    Owner, TestResult, attempt, count, erase, insert_event, owner, repository, requested,
+    Owner, TestResult, attempt, count, erase, insert_message, owner, repository, requested,
 };
 
-/// Seeds the rows the real producers write for one owner and returns the message ids keyed to
-/// the owner in the outbox and in the inbox.
-async fn seed_events(
+/// Queues the two messages about one owner that the real producers write, and returns their ids.
+async fn seed_messages(
     database: &TestDatabase,
     owner: &Owner,
     repository_id: Uuid,
     numeric_id: u64,
-) -> Result<(Vec<Uuid>, Vec<Uuid>), Box<dyn std::error::Error>> {
+) -> Result<Vec<Uuid>, Box<dyn std::error::Error>> {
     let request = requested(owner, repository_id, numeric_id)?;
-    let bare = serde_json::to_value(&request)?;
-    let envelope = json!({
-        "event_id": Uuid::now_v7().to_string(),
-        "event_type": "knowledge.repository_analysis.requested.v1",
-        "occurred_at": "2026-10-01T00:00:00Z",
-        "producer": "ratatoskr-github",
-        "aggregate_id": format!("repository:{repository_id}"),
-        "correlation_id": format!("repository_analysis:{}", request.request_id),
-        "tenant_id": owner.reference,
-        "schema_version": 1,
-        "payload": bare,
-    });
-    let subject = "evt.knowledge.repository_analysis.requested.v1";
-    let outbox = vec![
-        insert_event(database, "outbox_events", subject, &bare).await?,
-        insert_event(database, "outbox_events", subject, &envelope).await?,
-    ];
-    let completed = serde_json::to_value(RepositoryAnalysisCompleted {
-        owner: owner.tenant,
-        repository_id: request.repository_id,
-        github_repository_numeric_id: numeric_id,
-        request_id: request.request_id,
-        source_revision: request.source_revision.clone(),
-        analysis_result_ref: EntityRef::parse(&format!("analysis:{}", Uuid::now_v7()))?,
-        completed_at: WireTimestamp::parse("2026-10-01T00:00:00Z")?,
-        extensions: Extensions::new(),
-    })?;
-    let failed = serde_json::to_value(RepositoryAnalysisFailed {
-        owner: owner.tenant,
-        repository_id: request.repository_id,
-        github_repository_numeric_id: numeric_id,
-        request_id: request.request_id,
-        source_revision: request.source_revision.clone(),
-        failure_code: AnalysisFailureCode::SourceUnavailable,
-        retryable: true,
-        failed_at: WireTimestamp::parse("2026-10-01T00:00:00Z")?,
-        extensions: Extensions::new(),
-    })?;
-    let sync_command = json!({
-        "command_id": Uuid::now_v7().to_string(),
-        "command_type": "github.sync.requested.v1",
-        "issued_at": "2026-10-01T00:00:00Z",
-        "producer": "ratatoskr-platform",
-        "aggregate_id": format!("operation:{}", Uuid::now_v7()),
-        "correlation_id": format!("operation:{}", Uuid::now_v7()),
-        "tenant_id": owner.reference,
-        "schema_version": 1,
-        "payload": {"mode": "full"},
-    });
-    let inbox = vec![
-        insert_event(
-            database,
-            "inbox_events",
-            "evt.knowledge.repository_analysis.completed.v1",
-            &completed,
-        )
-        .await?,
-        insert_event(
-            database,
-            "inbox_events",
-            "evt.knowledge.repository_analysis.failed.v1",
-            &failed,
-        )
-        .await?,
-        insert_event(
-            database,
-            "inbox_events",
-            "github.sync.requested.v1",
-            &sync_command,
-        )
-        .await?,
-    ];
-    Ok((outbox, inbox))
+    let operation = format!("operation:{}", Uuid::now_v7());
+    let mut ids = Vec::new();
+    for (event_type, aggregate_id, payload) in [
+        (
+            "knowledge.repository_analysis.requested.v1",
+            format!("repository:{repository_id}"),
+            serde_json::to_value(&request)?,
+        ),
+        (
+            "platform.operation.reported.v1",
+            operation.clone(),
+            json!({"operation_id": operation, "status": "queued"}),
+        ),
+    ] {
+        let envelope = json!({
+            "event_id": Uuid::now_v7().to_string(),
+            "event_type": event_type,
+            "occurred_at": "2026-10-01T00:00:00Z",
+            "producer": "ratatoskr-github",
+            "aggregate_id": aggregate_id,
+            "correlation_id": aggregate_id,
+            "tenant_id": owner.reference,
+            "schema_version": 1,
+            "payload": payload,
+        });
+        ids.push(insert_message(database, &format!("evt.{event_type}"), &envelope).await?);
+    }
+    Ok(ids)
 }
 
-async fn message_ids(
+async fn queued_messages(
     database: &TestDatabase,
-    table: &str,
 ) -> Result<BTreeSet<Uuid>, Box<dyn std::error::Error>> {
-    let rows: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select message_id from github_catalog.{table}"
-    )))
-    .fetch_all(database.database.pool())
-    .await?;
+    let rows: Vec<Uuid> = sqlx::query_scalar("select message_id from github_catalog.outbox")
+        .fetch_all(database.database.pool())
+        .await?;
     Ok(rows.into_iter().collect())
 }
 
@@ -121,22 +68,12 @@ async fn erasure_removes_every_owner_keyed_row_of_the_real_shapes() -> TestResul
     let erased = owner(&database).await?;
     let other = owner(&database).await?;
     let repository_id = repository(&database, 951_001).await?;
-    let (_erased_outbox, _erased_inbox) =
-        seed_events(&database, &erased, repository_id, 951_001).await?;
-    let (other_outbox, other_inbox) =
-        seed_events(&database, &other, repository_id, 951_001).await?;
-    let catalog_wide_outbox = insert_event(
+    seed_messages(&database, &erased, repository_id, 951_001).await?;
+    let kept = seed_messages(&database, &other, repository_id, 951_001).await?;
+    let catalog_wide = insert_message(
         &database,
-        "outbox_events",
         "cmd.vault.backup_policy.apply_requested.v1",
         &json!({"command_type": "vault.backup_policy.apply_requested.v1", "payload": {}}),
-    )
-    .await?;
-    let catalog_wide_inbox = insert_event(
-        &database,
-        "inbox_events",
-        "evt.vault.backup_policy.acknowledged.v1",
-        &json!({"acknowledged_policy_version": 1, "outcome": "accepted"}),
     )
     .await?;
     for mode in ["metadata", "track"] {
@@ -165,23 +102,9 @@ async fn erasure_removes_every_owner_keyed_row_of_the_real_shapes() -> TestResul
             .fetch_all(database.database.pool())
             .await?;
     assert_eq!(queued, [other.account_id]);
-    let expected_outbox: BTreeSet<Uuid> = other_outbox
-        .iter()
-        .copied()
-        .chain([catalog_wide_outbox])
-        .collect();
-    let expected_inbox: BTreeSet<Uuid> = other_inbox
-        .iter()
-        .copied()
-        .chain([catalog_wide_inbox])
-        .collect();
     assert_eq!(
-        message_ids(&database, "outbox_events").await?,
-        expected_outbox
-    );
-    assert_eq!(
-        message_ids(&database, "inbox_events").await?,
-        expected_inbox
+        queued_messages(&database).await?,
+        kept.into_iter().chain([catalog_wide]).collect()
     );
     let remaining_attempts: Vec<String> =
         sqlx::query_scalar("select owner_ref from github_catalog.repository_action_attempts")

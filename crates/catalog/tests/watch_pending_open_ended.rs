@@ -187,7 +187,7 @@ async fn status_of(
 
 async fn analysis_messages(database: &TestDatabase) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "select count(*) from github_catalog.outbox_events
+        "select count(*) from github_catalog.outbox
          where subject = 'evt.knowledge.repository_analysis.requested.v1'",
     )
     .fetch_one(database.database.pool())
@@ -248,17 +248,23 @@ async fn a_later_completion_resolves_the_waiting_request_once() -> TestResult {
     let request = requested(&waiting.database, waiting.request_id).await?;
     let result = EntityRef::parse("analysis:018f0000-0000-7000-8000-000000000962")?;
     let completion = completion_for(&request, &result);
-    let message_id = Uuid::now_v7();
 
     assert_eq!(
-        consume_repository_analysis_completed(&waiting.database.database, message_id, &completion)
-            .await?,
+        consume_repository_analysis_completed(
+            &mut *waiting.database.database.pool().acquire().await?,
+            &completion
+        )
+        .await?,
         TerminalFactOutcome::Resolved
     );
     assert_eq!(
-        consume_repository_analysis_completed(&waiting.database.database, message_id, &completion)
-            .await?,
-        TerminalFactOutcome::Duplicate
+        consume_repository_analysis_completed(
+            &mut *waiting.database.database.pool().acquire().await?,
+            &completion
+        )
+        .await?,
+        TerminalFactOutcome::Ignored,
+        "a settled request does not change again"
     );
 
     let state = repository_analysis_request_state(&waiting.database.database, waiting.request_id)
@@ -336,8 +342,7 @@ async fn a_metadata_change_during_the_wait_queues_a_second_request() -> TestResu
     };
     assert_eq!(
         consume_repository_analysis_completed(
-            &waiting.database.database,
-            Uuid::now_v7(),
+            &mut *waiting.database.database.pool().acquire().await?,
             &mismatched
         )
         .await?,
@@ -351,8 +356,7 @@ async fn a_metadata_change_during_the_wait_queues_a_second_request() -> TestResu
     // Completing the second resolves only the second.
     assert_eq!(
         consume_repository_analysis_completed(
-            &waiting.database.database,
-            Uuid::now_v7(),
+            &mut *waiting.database.database.pool().acquire().await?,
             &completion_for(&second, &result_second)
         )
         .await?,
@@ -372,8 +376,7 @@ async fn a_metadata_change_during_the_wait_queues_a_second_request() -> TestResu
     let result_first = EntityRef::parse("analysis:018f0000-0000-7000-8000-000000000964")?;
     assert_eq!(
         consume_repository_analysis_completed(
-            &waiting.database.database,
-            Uuid::now_v7(),
+            &mut *waiting.database.database.pool().acquire().await?,
             &completion_for(&first, &result_first)
         )
         .await?,
@@ -395,8 +398,7 @@ async fn a_retryable_failed_fact_is_terminal_until_the_metadata_changes() -> Tes
 
     assert_eq!(
         consume_repository_analysis_failed(
-            &waiting.database.database,
-            Uuid::now_v7(),
+            &mut *waiting.database.database.pool().acquire().await?,
             &failure_for(&request)
         )
         .await?,

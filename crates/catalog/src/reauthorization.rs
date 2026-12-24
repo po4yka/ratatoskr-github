@@ -5,16 +5,15 @@ use ratatoskr_identifiers::{EntityRef, Extensions, NotificationId, SafeMessage, 
 use ratatoskr_notification_contracts::{
     NOTIFICATION_CLASS_REGISTRY_VERSION, NotificationClass, NotificationRaised,
 };
+use ratatoskr_service_runtime::OutboxMessage;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
 use crate::envelopes::{EnvelopeBuildError, owner_event_envelope};
+use crate::messaging::enqueue;
 use crate::provider::ProviderError;
 use crate::snapshot::TOKEN_REFUSED;
-
-/// Class-prefixed outbox subject of a notification for the owner.
-const NOTIFICATION_RAISED_SUBJECT: &str = "evt.platform.notification.raised.v1";
 
 /// Marks the account as `reauthorization_required` when `error` says that GitHub refused its token,
 /// and tells the owner. Any other error changes nothing.
@@ -77,25 +76,13 @@ async fn require_reauthorization_in_tx(
     if marked == 0 {
         return Ok(());
     }
-    let event_id = Uuid::now_v7();
-    let envelope = match notification(event_id, &owner_ref, login.as_deref(), account_id) {
-        Ok(envelope) => envelope,
+    match notification(Uuid::now_v7(), &owner_ref, login.as_deref(), account_id) {
+        Ok(message) => enqueue(transaction, &message).await,
         Err(error) => {
             tracing::error!(%error, "a notification could not be built");
-            return Ok(());
+            Ok(())
         }
-    };
-    sqlx::query(
-        "insert into github_catalog.outbox_events (message_id, subject, payload)
-         values ($1, $2, $3)",
-    )
-    .bind(event_id)
-    .bind(NOTIFICATION_RAISED_SUBJECT)
-    .bind(envelope)
-    .execute(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
-    Ok(())
+    }
 }
 
 /// Does the same for a run that ended because GitHub refused the token. Returns whether the
@@ -146,7 +133,7 @@ fn notification(
     owner_ref: &str,
     login: Option<&str>,
     account_id: Uuid,
-) -> Result<serde_json::Value, EnvelopeBuildError> {
+) -> Result<OutboxMessage, EnvelopeBuildError> {
     let id = Uuid::now_v7();
     let account = login.map_or_else(String::new, |login| format!(" of {login}"));
     let message = format!(

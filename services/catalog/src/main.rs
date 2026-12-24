@@ -3,7 +3,6 @@
 
 //! Ratatoskr GitHub Catalog service process.
 
-use std::future::IntoFuture as _;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::time::Duration;
@@ -13,14 +12,16 @@ use ratatoskr_github_catalog::{
     Config, CredentialError, Database, TokenPermission, VerifiedGithubAccount, connect_pat,
     ensure_no_account, init_telemetry, register_pat,
 };
-use ratatoskr_github_catalog_service::bus::{Bus, BusError, BusSettings};
+use ratatoskr_github_catalog_service::bus::{self, BusSettings, Workers};
 use ratatoskr_github_catalog_service::observer::WatchObserver;
 use ratatoskr_github_catalog_service::sync_worker::SyncWorker;
 use ratatoskr_github_catalog_service::{
-    Lifecycle, OperatorCommand, OperatorCommandError, RepositoryApiState, admin_router,
-    domain_router, parse_operator_command,
+    Lifecycle, OperatorCommand, OperatorCommandError, OperatorState, RepositoryApiState,
+    admin_router, domain_router, parse_operator_command,
 };
+use ratatoskr_service_runtime::{DrainError, Readiness, Supervisor};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// A startup or runtime failure of the service process.
@@ -62,9 +63,9 @@ enum ProcessError {
     /// A service listener failed while serving.
     #[error("a service listener failed")]
     Serve(#[source] std::io::Error),
-    /// The fleet bus could not start or stopped before an orderly shutdown.
-    #[error("the fleet bus failed: {0}")]
-    Bus(#[from] BusError),
+    /// A bus task did not end within the shutdown bound.
+    #[error("the bus tasks did not stop: {0}")]
+    Drain(#[from] DrainError),
 }
 
 #[tokio::main]
@@ -99,8 +100,6 @@ fn write_operator_output(body: &str) -> Result<(), ProcessError> {
 async fn serve(config: Config) -> Result<(), ProcessError> {
     init_telemetry()?;
     let database = connect_database(&config).await?;
-
-    let lifecycle = Lifecycle::starting();
     let admin_listener = tokio::net::TcpListener::bind(config.admin.listen_address)
         .await
         .map_err(ProcessError::Bind)?;
@@ -108,46 +107,96 @@ async fn serve(config: Config) -> Result<(), ProcessError> {
         .await
         .map_err(ProcessError::Bind)?;
     let provider = provider_gateway(&config)?;
-    let observer = WatchObserver::new(&config.watch, provider.clone());
     let key = config.credentials.encryption_key().ok();
-    let sync_worker = SyncWorker::new(provider.clone(), key.clone());
+    let workers = Workers {
+        observer: WatchObserver::new(&config.watch, provider.clone()),
+        sync_worker: Some(SyncWorker::new(provider.clone(), key.clone())),
+    };
     let mut repository_api = RepositoryApiState::new(database.clone(), provider, key);
     if let Some(secret) = config.internal.reader_service_secret() {
         repository_api = repository_api.with_reader_service_secret(secret.clone());
     }
-    let bus = connect_bus(&config)
-        .await?
-        .map(|bus| bus.with_observer(observer).with_sync_worker(sync_worker));
-    lifecycle.mark_ready();
-    serve_listeners(
-        admin_listener,
-        api_listener,
-        repository_api,
-        bus,
-        lifecycle,
-        database,
-        Duration::from_millis(config.limits.shutdown_timeout_ms),
-    )
-    .await
+
+    let lifecycle = Lifecycle::starting();
+    let readiness = Readiness::new();
+    let mut operator = OperatorState::new(lifecycle.clone(), database.clone());
+    let bus = bus_settings(&config);
+    if bus.is_some() {
+        operator = operator.with_bus(readiness.clone());
+    }
+    let stop = CancellationToken::new();
+    let mut tasks = Supervisor::new(readiness.clone(), stop.clone());
+    let servers = async {
+        tokio::try_join!(
+            serve_listener(admin_listener, admin_router(operator), &stop),
+            serve_listener(api_listener, domain_router(repository_api), &stop),
+        )
+    };
+    let work = async {
+        if let Some(settings) = &bus {
+            bus::start(settings, &database, workers, &mut tasks, &readiness, &stop).await?;
+        } else {
+            tracing::warn!("no fleet bus is configured; outbox rows are queued but not relayed");
+        }
+        lifecycle.mark_ready();
+        stop.cancelled().await;
+        Ok::<_, ProcessError>(())
+    };
+    tokio::pin!(servers);
+
+    let mut serving = true;
+    let outcome = tokio::select! {
+        served = &mut servers => {
+            serving = false;
+            served.map(|_| ()).map_err(ProcessError::Serve)
+        }
+        worked = work => worked,
+        signal = shutdown_signal() => signal.map_err(ProcessError::Serve),
+    };
+    lifecycle.begin_drain();
+    stop.cancel();
+    // The requests and the bus tasks end side by side, so that one limit bounds the stop.
+    let limit = Duration::from_millis(config.limits.shutdown_timeout_ms);
+    let requests = async {
+        if !serving {
+            return Ok(());
+        }
+        tokio::time::timeout(limit, servers)
+            .await
+            .unwrap_or_else(|_elapsed| {
+                Err(std::io::Error::other(
+                    "service listeners did not stop within the shutdown bound",
+                ))
+            })
+            .map(|_| ())
+            .map_err(ProcessError::Serve)
+    };
+    let (served, drained) = tokio::join!(requests, tasks.drain(limit));
+    database.close().await;
+    outcome.and(served)?;
+    Ok(drained?)
 }
 
-/// Connects the fleet bus when one is configured. A configured bus that cannot be reached, or
-/// whose durables are missing, refuses to start: the service never reports ready while it cannot
-/// relay or consume.
-async fn connect_bus(config: &Config) -> Result<Option<Bus>, ProcessError> {
-    let Some(url) = &config.bus.url else {
-        tracing::warn!("no fleet bus is configured; outbox rows are queued but not relayed");
-        return Ok(None);
-    };
-    let bus = Bus::connect(&BusSettings {
-        url: url.clone(),
+/// Where the fleet bus is, when one is configured.
+fn bus_settings(config: &Config) -> Option<BusSettings> {
+    Some(BusSettings {
+        url: config.bus.url.clone()?,
         nkey_seed_path: config
             .bus
             .nkey_seed_path()
             .map(std::path::Path::to_path_buf),
     })
-    .await?;
-    Ok(Some(bus))
+}
+
+/// Serves `router` until `stop`, and then until the requests in flight have ended.
+async fn serve_listener(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    stop: &CancellationToken,
+) -> Result<(), std::io::Error> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .await
 }
 
 /// Creates the account of a Ratatoskr user from a PAT on standard input.
@@ -245,100 +294,6 @@ fn read_pat() -> Result<SecretString, ProcessError> {
         return Err(ProcessError::EmptyPatInput);
     }
     Ok(SecretString::from(value))
-}
-
-async fn serve_listeners(
-    admin_listener: tokio::net::TcpListener,
-    api_listener: tokio::net::TcpListener,
-    repository_api: RepositoryApiState,
-    bus: Option<Bus>,
-    lifecycle: Lifecycle,
-    database: Database,
-    shutdown_timeout: Duration,
-) -> Result<(), ProcessError> {
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let admin_shutdown = shutdown_rx.clone();
-    let api_shutdown = shutdown_rx.clone();
-    let admin_server = axum::serve(admin_listener, admin_router(lifecycle.clone()))
-        .with_graceful_shutdown(wait_for_shutdown(admin_shutdown))
-        .into_future();
-    let api_server = axum::serve(api_listener, domain_router(repository_api))
-        .with_graceful_shutdown(wait_for_shutdown(api_shutdown))
-        .into_future();
-    let bus_task = supervise_bus(bus, database.clone(), lifecycle.clone(), shutdown_rx);
-    tokio::pin!(admin_server);
-    tokio::pin!(api_server);
-    tokio::pin!(bus_task);
-    let outcome = tokio::select! {
-        result = &mut admin_server => {
-            let _ignored = shutdown_tx.send(true);
-            let (peer, bus_result) = tokio::join!(&mut api_server, &mut bus_task);
-            result.map_err(ProcessError::Serve)
-                .and(peer.map_err(ProcessError::Serve))
-                .and(bus_result)
-        }
-        result = &mut api_server => {
-            let _ignored = shutdown_tx.send(true);
-            let (peer, bus_result) = tokio::join!(&mut admin_server, &mut bus_task);
-            result.map_err(ProcessError::Serve)
-                .and(peer.map_err(ProcessError::Serve))
-                .and(bus_result)
-        }
-        bus_result = &mut bus_task => {
-            // The bus stopped before an orderly shutdown: readiness is already false, so drain
-            // the listeners and end the process with the bus error.
-            let _ignored = shutdown_tx.send(true);
-            let _drained = tokio::time::timeout(shutdown_timeout, async {
-                tokio::join!(&mut admin_server, &mut api_server)
-            })
-            .await;
-            bus_result
-        }
-        result = shutdown_signal() => {
-            result.map_err(ProcessError::Serve)?;
-            lifecycle.begin_drain();
-            let _ignored = shutdown_tx.send(true);
-            tokio::time::timeout(shutdown_timeout, async {
-                let (admin, api, bus_result) =
-                    tokio::join!(&mut admin_server, &mut api_server, &mut bus_task);
-                admin.map_err(ProcessError::Serve)
-                    .and(api.map_err(ProcessError::Serve))
-                    .and(bus_result)
-            })
-            .await
-            .map_err(|_| ProcessError::Serve(std::io::Error::other(
-                "service listeners did not stop within the shutdown bound",
-            )))?
-        }
-    };
-    database.close().await;
-    outcome
-}
-
-/// Runs the bus until shutdown; without a bus this never completes.
-async fn supervise_bus(
-    bus: Option<Bus>,
-    database: Database,
-    lifecycle: Lifecycle,
-    shutdown: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), ProcessError> {
-    if let Some(bus) = bus {
-        bus.supervise(database, lifecycle, shutdown)
-            .await
-            .map_err(ProcessError::Bus)
-    } else {
-        let mut shutdown = shutdown;
-        let _stopped = shutdown.wait_for(|stopping| *stopping).await;
-        Ok(())
-    }
-}
-
-async fn wait_for_shutdown(mut receiver: tokio::sync::watch::Receiver<bool>) {
-    while !*receiver.borrow_and_update() {
-        if receiver.changed().await.is_err() {
-            break;
-        }
-    }
 }
 
 #[cfg(unix)]

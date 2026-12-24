@@ -173,3 +173,64 @@ fn the_example_names_the_shared_database_and_the_role_file_exists()
     );
     Ok(())
 }
+
+const UNIT: &str = "deploy/systemd/ratatoskr-github.service";
+
+/// The space-separated values of every `key=` line of a unit file.
+fn unit_values<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
+    unit.lines()
+        .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+        .flat_map(str::split_whitespace)
+        .collect()
+}
+
+#[test]
+fn the_unit_runs_the_binary_as_its_own_user_with_the_shipped_configuration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let unit = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(UNIT),
+    )?;
+    let binary = "/usr/local/bin/ratatoskr-github-catalog";
+    for (key, expected) in [
+        ("User", vec!["ratatoskr-github"]),
+        ("Group", vec!["ratatoskr-github"]),
+        // Without the shared group the process cannot reach its own nkey seed.
+        ("SupplementaryGroups", vec!["ratatoskr"]),
+        ("EnvironmentFile", vec!["/etc/ratatoskr/github.conf"]),
+        ("ExecStartPre", vec![binary, "check-config"]),
+        ("ExecStart", vec![binary]),
+        ("ReadOnlyPaths", vec!["/etc/ratatoskr/github.nkey"]),
+        ("PartOf", vec!["ratatoskr.target"]),
+        ("WantedBy", vec!["ratatoskr.target"]),
+        ("Restart", vec!["always"]),
+        ("ProtectSystem", vec!["strict"]),
+        ("NoNewPrivileges", vec!["yes"]),
+        ("CapabilityBoundingSet", vec![]),
+    ] {
+        assert_eq!(unit_values(&unit, key), expected, "{key}");
+    }
+    assert!(
+        unit_values(&unit, "ReadWritePaths").is_empty(),
+        "the service keeps its state in the database"
+    );
+
+    // systemd must not kill a stop that is still inside the limit of the service.
+    let configuration = Config::from_environment(
+        assignments(&example_text()?)
+            .iter()
+            .filter(|(key, _)| key == "RATATOSKR__STORAGE__DATABASE_URL")
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )?;
+    let stop: u64 = unit_values(&unit, "TimeoutStopSec")
+        .first()
+        .and_then(|value| value.strip_suffix('s'))
+        .ok_or("TimeoutStopSec is set in seconds")?
+        .parse()?;
+    assert!(
+        stop * 1000 > configuration.limits.shutdown_timeout_ms,
+        "{stop} s"
+    );
+    Ok(())
+}

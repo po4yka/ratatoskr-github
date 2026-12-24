@@ -21,11 +21,14 @@ use ratatoskr_github_catalog::test_support::{TestDatabase, record_body};
 use ratatoskr_github_catalog::{
     WatchBaseline, evaluate_metadata_watches, register_repository_analysis_watch,
 };
+use ratatoskr_github_catalog_service::bus::{self, BusSettings, Workers};
 use ratatoskr_github_contracts::{RepositoryAnalysisRequested, RepositoryAnalysisRevision};
 use ratatoskr_identifiers::{EntityRef, EventId, Extensions, TenantRef, WireTimestamp};
+use ratatoskr_service_runtime::{ComponentState, Readiness, Supervisor};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub mod authorized_broker;
@@ -185,13 +188,69 @@ pub async fn queue_analysis_request(
     Ok(repository.repository_id)
 }
 
+/// The bus tasks of the service, as its process runs them.
+pub struct Running {
+    pub readiness: Readiness,
+    tasks: Supervisor,
+}
+
+impl Running {
+    /// Connects with `settings`, which must reach a broker, and starts every task.
+    pub async fn start(
+        settings: &BusSettings,
+        database: &TestDatabase,
+        workers: Workers,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let readiness = Readiness::new();
+        let shutdown = CancellationToken::new();
+        let mut tasks = Supervisor::new(readiness.clone(), shutdown.clone());
+        let database = &database.database;
+        let started = bus::start(
+            settings, database, workers, &mut tasks, &readiness, &shutdown,
+        );
+        tokio::time::timeout(Duration::from_secs(20), started).await??;
+        Ok(Self { readiness, tasks })
+    }
+
+    /// Starts the tasks without a worker on the broker of the bus tests.
+    pub async fn on_test_broker(
+        database: &TestDatabase,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start(&test_settings(), database, Workers::default()).await
+    }
+
+    /// The reason why `component` is down, or `None` while it works.
+    pub fn down(&self, component: &str) -> Option<&'static str> {
+        self.readiness
+            .components()
+            .into_iter()
+            .find_map(|(name, state)| match state {
+                ComponentState::Down(reason) if name == component => Some(reason),
+                _ => None,
+            })
+    }
+
+    /// Stops the tasks and fails when one of them does not end.
+    pub async fn stop(self) -> TestResult {
+        Ok(self.tasks.drain(Duration::from_secs(10)).await?)
+    }
+}
+
+/// The broker of the bus tests, which needs no identity.
+pub fn test_settings() -> BusSettings {
+    BusSettings {
+        url: broker_url(),
+        nkey_seed_path: None,
+    }
+}
+
 /// Reads the stored request envelope the relay published for `repository_id`.
 pub async fn stored_request(
     database: &TestDatabase,
     repository_id: Uuid,
 ) -> Result<(Uuid, RepositoryAnalysisRequested), Box<dyn std::error::Error>> {
     let (message_id, payload): (Uuid, serde_json::Value) = sqlx::query_as(
-        "select message_id, payload from github_catalog.outbox_events
+        "select message_id, payload from github_catalog.outbox
          where subject = $1 and payload ->> 'aggregate_id' = $2",
     )
     .bind(REQUESTED_SUBJECT)
@@ -253,8 +312,17 @@ pub struct Proxy {
     pub sever: watch::Sender<bool>,
 }
 
-pub async fn proxy_to(target: SocketAddr) -> Result<Proxy, Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+/// An address on which nothing listens yet, for [`proxy_at`].
+pub fn free_address() -> Result<SocketAddr, Box<dyn std::error::Error>> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?)
+}
+
+/// Forwards `address` to `target` until the proxy is severed. The address can be used again then.
+pub async fn proxy_at(
+    address: SocketAddr,
+    target: SocketAddr,
+) -> Result<Proxy, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind(address).await?;
     let address = listener.local_addr()?;
     let (sever, severed) = watch::channel(false);
     tokio::spawn(async move {

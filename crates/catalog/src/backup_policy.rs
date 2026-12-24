@@ -1,21 +1,20 @@
 //! Derivation, durable publication, and acknowledgment projection for Vault policy intent.
 
 use crate::database::{Database, PersistenceError};
-use crate::envelopes::{
-    BACKUP_POLICY_APPLY_SUBJECT, EnvelopeBuildError, backup_policy_apply_envelope,
-};
+use crate::envelopes::{EnvelopeBuildError, backup_policy_apply_envelope};
+use crate::messaging::enqueue;
 use ratatoskr_backup_contracts::{
     BackupExclusion, BackupExclusionScope, BackupPriorityHint, DesiredBackupPolicy,
     ExclusionExpression, MirrorCadence, PolicyAcknowledged, PolicyOutcome, RepositoryBackupEntry,
 };
 use ratatoskr_event_envelope::ProducerName;
 use ratatoskr_identifiers::{EntityRef, Extensions, WireTimestamp};
+use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 /// The trailing delay used to coalesce catalog changes into one publication.
 pub const POLICY_DEBOUNCE: Duration = Duration::seconds(60);
-const ACKNOWLEDGED_SUBJECT: &str = "evt.vault.backup_policy.acknowledged.v1";
 
 /// One catalog entry considered while deriving the mirror policy.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -99,14 +98,6 @@ pub enum PublicationOutcome {
         /// The strictly increasing document version.
         policy_version: u64,
     },
-}
-/// Result of one Vault acknowledgment delivery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedbackOutcome {
-    /// The delivery was recorded once.
-    Recorded,
-    /// The message ID was already consumed.
-    Duplicate,
 }
 /// Operator-visible Vault policy feedback; it is not backup health.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,17 +193,8 @@ pub async fn publish_due_backup_policy(
     let policy = derive_backup_policy(version, &inputs)?;
     let document = serde_json::to_value(&policy).map_err(BackupPolicyError::Serialization)?;
     sqlx::query("insert into github_catalog.backup_policy_publications (policy_version, fingerprint, document) values ($1,$2,$3)").bind(i64::try_from(version).map_err(|_|invalid("policy_version"))?).bind(&fingerprint).bind(&document).execute(&mut *tx).await.map_err(PersistenceError::Query)?;
-    let command_id = Uuid::now_v7();
-    let envelope = backup_policy_apply_envelope(command_id, policy)?;
-    sqlx::query(
-        "insert into github_catalog.outbox_events (message_id, subject, payload) values ($1,$2,$3)",
-    )
-    .bind(command_id)
-    .bind(BACKUP_POLICY_APPLY_SUBJECT)
-    .bind(envelope)
-    .execute(&mut *tx)
-    .await
-    .map_err(PersistenceError::Query)?;
+    let command = backup_policy_apply_envelope(Uuid::now_v7(), policy)?;
+    enqueue(&mut tx, &command).await?;
     settle(
         &mut tx,
         cursor.0,
@@ -225,38 +207,40 @@ pub async fn publish_due_backup_policy(
         policy_version: version,
     })
 }
-/// Records one shared-contract acknowledgment through the idempotent inbox.
+/// Records one acknowledgment of Vault in the transaction of the caller, which also holds the inbox
+/// row of the message. A message id that is already recorded changes nothing.
 /// # Errors
-/// Returns [`BackupPolicyError`] when the inbox or feedback projection cannot commit.
+/// Returns [`BackupPolicyError`] when a value cannot be stored, before anything was written, or when
+/// the insert fails.
 pub async fn record_backup_policy_acknowledgment(
-    database: &Database,
+    connection: &mut PgConnection,
     message_id: Uuid,
     ack: &PolicyAcknowledged,
-) -> Result<FeedbackOutcome, BackupPolicyError> {
-    let payload = serde_json::to_value(ack).map_err(BackupPolicyError::Serialization)?;
-    let mut tx = database
-        .pool()
-        .begin()
-        .await
-        .map_err(PersistenceError::Query)?;
-    let inserted=sqlx::query("insert into github_catalog.inbox_events (message_id,subject,payload) values ($1,$2,$3) on conflict do nothing").bind(message_id).bind(ACKNOWLEDGED_SUBJECT).bind(&payload).execute(&mut *tx).await.map_err(PersistenceError::Query)?.rows_affected();
-    if inserted == 0 {
-        tx.commit().await.map_err(PersistenceError::Query)?;
-        return Ok(FeedbackOutcome::Duplicate);
-    }
+) -> Result<(), BackupPolicyError> {
     let outcome = match ack.outcome {
         PolicyOutcome::Accepted => "accepted",
         PolicyOutcome::Rejected => "rejected",
         _ => return Err(invalid("outcome")),
     };
-    sqlx::query("insert into github_catalog.backup_policy_feedback (message_id,acknowledged_policy_version,outcome,last_applied_policy_version,reasons) values ($1,$2,$3,$4,$5)").bind(message_id).bind(i64::try_from(ack.acknowledged_policy_version).map_err(|_|invalid("acknowledged_policy_version"))?).bind(outcome).bind(i64::try_from(ack.last_applied_policy_version).map_err(|_|invalid("last_applied_policy_version"))?).bind(serde_json::to_value(&ack.reasons).map_err(BackupPolicyError::Serialization)?).execute(&mut *tx).await.map_err(PersistenceError::Query)?;
-    sqlx::query("update github_catalog.inbox_events set consumed_at=now() where message_id=$1")
-        .bind(message_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(PersistenceError::Query)?;
-    tx.commit().await.map_err(PersistenceError::Query)?;
-    Ok(FeedbackOutcome::Recorded)
+    let acknowledged = i64::try_from(ack.acknowledged_policy_version)
+        .map_err(|_| invalid("acknowledged_policy_version"))?;
+    let last_applied = i64::try_from(ack.last_applied_policy_version)
+        .map_err(|_| invalid("last_applied_policy_version"))?;
+    let reasons = serde_json::to_value(&ack.reasons).map_err(BackupPolicyError::Serialization)?;
+    sqlx::query(
+        "insert into github_catalog.backup_policy_feedback
+             (message_id, acknowledged_policy_version, outcome, last_applied_policy_version, reasons)
+         values ($1, $2, $3, $4, $5) on conflict (message_id) do nothing",
+    )
+    .bind(message_id)
+    .bind(acknowledged)
+    .bind(outcome)
+    .bind(last_applied)
+    .bind(reasons)
+    .execute(connection)
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
 }
 /// Returns the latest decision Vault reported, without converting it into backup health.
 /// # Errors

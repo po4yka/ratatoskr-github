@@ -579,61 +579,59 @@ create table if not exists github_catalog.repository_action_attempts (
     )
 );
 
--- Every row stores the COMPLETE canonical envelope (`EventEnvelope` or `CommandEnvelope`) under a
--- class-prefixed subject, and `message_id` is the envelope's `event_id` / `command_id`, which the
--- relay sends as the `Nats-Msg-Id`. `published_at` is set only after the broker acknowledges the
--- publish; a failed publish records the attempt, a closed error class and a backoff deadline.
-create table if not exists github_catalog.outbox_events (
-    message_id      uuid primary key,
-    subject         text not null,
-    payload         jsonb not null,
-    created_at      timestamptz not null default now(),
-    published_at    timestamptz,
-    attempt_count   integer not null default 0,
-    next_attempt_at timestamptz not null default now(),
-    last_error      text,
-    -- Set when the envelope can never be published (larger than the broker's payload limit); such
-    -- a row is skipped by the relay and never counts against readiness.
+-- The two tables of `ratatoskr-service-runtime`, copied from its `sql/messaging.sql`. The list of
+-- subjects is the only addition. An outbox row stores the complete canonical envelope, and its
+-- `message_id` is the `event_id` or the `command_id` of that envelope.
+create table if not exists github_catalog.outbox (
+    message_id       uuid        primary key,
+    position         bigint      generated always as identity,
+    subject          text        not null,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
     undeliverable_at timestamptz,
-    constraint outbox_subject_is_known check (subject in (
-        'github.sync.requested.v1',
-        'github.repository.observed.v1',
-        'github.star.observed.v1',
-        'github.star.removed.v1',
-        'github.backup_policy.changed.v1',
-        'evt.knowledge.repository_analysis.requested.v1',
-        'cmd.vault.backup_policy.apply_requested.v1',
-        'evt.platform.operation.reported.v1',
-        'evt.platform.notification.raised.v1'
-    )),
-    constraint outbox_payload_is_object check (jsonb_typeof(payload) = 'object'),
-    constraint outbox_attempt_count_check check (attempt_count >= 0),
-    constraint outbox_last_error_check check (last_error is null or last_error in (
-        'publish_failed', 'ack_failed', 'ack_timeout', 'payload_too_large'
-    ))
+
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
+        check (attempt_count >= 0),
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null),
+    constraint outbox_subject_is_known
+        check (subject in (
+            'evt.knowledge.repository_analysis.requested.v1',
+            'cmd.vault.backup_policy.apply_requested.v1',
+            'evt.platform.operation.reported.v1',
+            'evt.platform.notification.raised.v1'
+        ))
 );
 
-create index if not exists outbox_events_unpublished_idx
-    on github_catalog.outbox_events (created_at, message_id)
-    where published_at is null;
+create index if not exists outbox_unpublished_idx on github_catalog.outbox (position)
+    where published_at is null and undeliverable_at is null;
 
-create table if not exists github_catalog.inbox_events (
-    message_id  uuid primary key,
-    subject     text not null,
-    payload     jsonb not null,
-    created_at  timestamptz not null default now(),
-    consumed_at timestamptz,
-    constraint inbox_subject_is_known check (subject in (
-        'github.sync.requested.v1',
-        'github.repository.observed.v1',
-        'github.star.observed.v1',
-        'github.star.removed.v1',
-        'github.backup_policy.changed.v1',
-        'evt.vault.backup_policy.acknowledged.v1',
-        'evt.knowledge.repository_analysis.completed.v1',
-        'evt.knowledge.repository_analysis.failed.v1'
-    )),
-    constraint inbox_payload_is_object check (jsonb_typeof(payload) = 'object')
+create table if not exists github_catalog.inbox (
+    consumer    text        not null,
+    message_id  uuid        not null,
+    subject     text        not null,
+    outcome     text        not null,
+    consumed_at timestamptz not null default clock_timestamp(),
+
+    constraint inbox_message_is_consumed_once
+        primary key (consumer, message_id),
+    constraint inbox_outcome_is_known
+        check (outcome in ('applied', 'skipped', 'rejected'))
 );
 
 -- Accepted sync commands that have not reached a terminal report. The inbox row and this row commit

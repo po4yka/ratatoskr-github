@@ -42,13 +42,13 @@ Tests: `crates/catalog/tests/telemetry.rs`.
 | Route | Behaviour |
 |---|---|
 | `/live` | Succeeds while the process serves, also while it starts and drains |
-| `/ready` | Fails until storage startup is complete, when a required part is unhealthy, and again once draining begins. The JSON body is `{ready, failing}` |
+| `/ready` | Fails until storage startup is complete, when a [component of the bus](github-bus-and-capabilities.md#readiness) does not work, and again once draining begins. The JSON body is `{ready, failing}` |
 | `/metrics` | Prometheus text |
 | `/version` | The running version |
 
 - Every operator response carries `Cache-Control: no-store`. An unknown path fails.
-- The metrics are `github_catalog_process_info`, `github_catalog_outbox_publications_total` with the label `outcome`, and `github_catalog_outbox_undeliverable_total` with the class `payload_too_large`.
-- After SIGTERM the process stops within the shutdown limit.
+- The metrics are the gauges `github_catalog_process_info` and `github_catalog_outbox_undeliverable`. The second one counts the outbox rows that can never be published. It is absent while the database does not answer.
+- After SIGTERM the process stops within the shutdown limit. A request or a bus task that is still running then ends the process with an error.
 
 Tests: `services/catalog/tests/admin.rs`, `services/catalog/tests/boot.rs`.
 
@@ -61,6 +61,7 @@ Tests: `crates/catalog/tests/schema.rs`.
 
 ## Deployment files
 
+- `deploy/systemd/ratatoskr-github.service` runs the binary as the user `ratatoskr-github`, restarts it always, and is part of `ratatoskr.target`. It reads `/etc/ratatoskr/github.conf` and runs `check-config` before each start. It can write no file except its log, and its stop timeout is longer than the default shutdown limit.
 - The operator example `deploy/systemd/github.conf.example` uses `postgres://ratatoskr_github:CHANGE-ME@127.0.0.1:5432/ratatoskr`.
 - `deploy/postgres/role.sql` creates the role `ratatoskr_github` and grants it `connect, create` on the database `ratatoskr`.
 - `deploy/nats/identity.conf` is the NATS identity of the service. It allows subscription to `_INBOX_github.>` and nothing else; see [github-bus-and-capabilities](github-bus-and-capabilities.md).

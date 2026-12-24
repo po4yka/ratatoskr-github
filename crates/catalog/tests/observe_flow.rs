@@ -125,7 +125,7 @@ async fn observe_repository_end_to_end_via_wiremock() -> Result<(), Box<dyn std:
     )
     .await?;
     let request_payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from github_catalog.outbox_events
+        "select payload from github_catalog.outbox
          where subject = 'evt.knowledge.repository_analysis.requested.v1'",
     )
     .fetch_one(database.database.pool())
@@ -173,7 +173,7 @@ async fn observe_repository_end_to_end_via_wiremock() -> Result<(), Box<dyn std:
     .await?;
     assert_eq!(revisions_after, 1);
     let requests_after_redelivery: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.outbox_events
+        "select count(*) from github_catalog.outbox
          where subject = 'evt.knowledge.repository_analysis.requested.v1'",
     )
     .fetch_one(database.database.pool())

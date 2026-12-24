@@ -7,7 +7,7 @@ use ratatoskr_github_catalog::rate_limit::RateLimitLedger;
 use ratatoskr_github_catalog::{
     CredentialKey, Database, SyncCommandError, SyncStep, run_next_sync_command,
 };
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// How often the queue is read while no command is due.
 const POLL: Duration = Duration::from_secs(1);
@@ -31,19 +31,19 @@ impl SyncWorker {
         }
     }
 
-    /// Runs due commands until `shutdown` is signalled.
+    /// Runs due commands until `shutdown` is cancelled.
     pub(crate) async fn run(
-        self,
-        database: Database,
-        mut shutdown: watch::Receiver<bool>,
+        &self,
+        database: &Database,
+        shutdown: &CancellationToken,
     ) -> Result<(), SyncCommandError> {
         let mut ticker = tokio::time::interval(POLL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            // cancel-safe: Interval::tick and watch::Receiver::wait_for retain no partial work.
+            // cancel-safe: Interval::tick and CancellationToken::cancelled retain no partial work.
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
+                () = shutdown.cancelled() => return Ok(()),
                 _ = ticker.tick() => {}
             }
             loop {
@@ -51,9 +51,9 @@ impl SyncWorker {
                 // abandoning it on shutdown leaves it queued and the next start resumes it.
                 let step = tokio::select! {
                     biased;
-                    _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
+                    () = shutdown.cancelled() => return Ok(()),
                     step = run_next_sync_command(
-                        &database,
+                        database,
                         &self.github,
                         self.key.as_ref(),
                         &self.ledger,

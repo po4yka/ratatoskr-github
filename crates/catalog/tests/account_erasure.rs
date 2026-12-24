@@ -58,7 +58,12 @@ async fn left(database: &TestDatabase) -> Result<(i64, i64), Box<dyn std::error:
 async fn erasure_deletes_the_token_and_does_not_claim_that_it_is_revoked() -> TestResult {
     let database = TestDatabase::create().await?;
     let tenant = connected_owner(&database).await?;
-    let seeded = seed_owner_event_state(&database, &tenant, &tenant.to_string()).await?;
+    erasure_support::insert_message(
+        &database,
+        "evt.platform.operation.reported.v1",
+        &json!({"tenant_id": tenant.to_string(), "payload": {}}),
+    )
+    .await?;
     let request = request();
 
     let acknowledgement = erase_account(&database.database, tenant, &request).await?;
@@ -70,15 +75,10 @@ async fn erasure_deletes_the_token_and_does_not_claim_that_it_is_revoked() -> Te
         "the token stays valid at GitHub until the owner deletes it there"
     );
     assert_eq!(left(&database).await?, (0, 0));
-    for (table, message_id) in seeded {
-        let remaining: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "select count(*) from github_catalog.{table} where message_id = $1"
-        )))
-        .bind(message_id)
+    let queued: i64 = sqlx::query_scalar("select count(*) from github_catalog.outbox")
         .fetch_one(database.database.pool())
         .await?;
-        assert_eq!(remaining, 0, "owner-keyed {table} state must be gone");
-    }
+    assert_eq!(queued, 0, "the messages about the owner must be gone");
     database.cleanup().await?;
     Ok(())
 }
@@ -96,37 +96,6 @@ async fn erasure_of_an_owner_without_a_token_is_verified() -> TestResult {
     assert_eq!(left(&database).await?, (1, 1));
     database.cleanup().await?;
     Ok(())
-}
-
-/// Seeds one outbox row and one inbox row in the shapes the real producers write.
-async fn seed_owner_event_state(
-    database: &TestDatabase,
-    tenant: &TenantRef,
-    owner_ref: &str,
-) -> Result<Vec<(&'static str, Uuid)>, Box<dyn std::error::Error>> {
-    let owner = erasure_support::Owner {
-        tenant: *tenant,
-        reference: owner_ref.to_owned(),
-        account_id: Uuid::now_v7(),
-    };
-    let repository_id = erasure_support::repository(database, 953_001).await?;
-    let request =
-        serde_json::to_value(erasure_support::requested(&owner, repository_id, 953_001)?)?;
-    let outbox = erasure_support::insert_event(
-        database,
-        "outbox_events",
-        "evt.knowledge.repository_analysis.requested.v1",
-        &request,
-    )
-    .await?;
-    let inbox = erasure_support::insert_event(
-        database,
-        "inbox_events",
-        "github.sync.requested.v1",
-        &json!({"tenant_id": owner_ref, "payload": {}}),
-    )
-    .await?;
-    Ok(vec![("outbox_events", outbox), ("inbox_events", inbox)])
 }
 
 #[tokio::test]

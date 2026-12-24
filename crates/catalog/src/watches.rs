@@ -10,18 +10,16 @@ use ratatoskr_identifiers::{
     RepositoryId, TenantRef,
 };
 use sha2::{Digest as _, Sha256};
+use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
-use crate::envelopes::{
-    ANALYSIS_REQUESTED_SUBJECT, EnvelopeBuildError, analysis_requested_envelope,
-};
+use crate::envelopes::{EnvelopeBuildError, analysis_requested_envelope};
+use crate::messaging::enqueue;
 use crate::user_repositories::enter_owner_repositories_in_tx;
 
 const REQUESTED_CONTRACT: &str = "repository_analysis";
-const COMPLETED_SUBJECT: &str = "evt.knowledge.repository_analysis.completed.v1";
-const FAILED_SUBJECT: &str = "evt.knowledge.repository_analysis.failed.v1";
 const DISPATCH_SPACING: Duration = Duration::seconds(1);
 
 /// Visible lifecycle state for a repository-analysis request.
@@ -83,8 +81,6 @@ pub enum AnalysisDispatch {
 pub enum TerminalFactOutcome {
     /// One matching pending request moved to a terminal state.
     Resolved,
-    /// The delivery was previously consumed.
-    Duplicate,
     /// The fact did not match a pending request and changed nothing.
     Ignored,
 }
@@ -420,17 +416,11 @@ pub async fn dispatch_due_repository_analysis(
     let outbox_message_id = Uuid::now_v7();
     let requested: RepositoryAnalysisRequested =
         serde_json::from_value(payload).map_err(WatchError::Serialization)?;
-    let envelope = analysis_requested_envelope(outbox_message_id, &requested)?;
-    sqlx::query(
-        "insert into github_catalog.outbox_events (message_id, subject, payload)
-         values ($1, $2, $3)",
+    enqueue(
+        &mut tx,
+        &analysis_requested_envelope(outbox_message_id, &requested)?,
     )
-    .bind(outbox_message_id)
-    .bind(ANALYSIS_REQUESTED_SUBJECT)
-    .bind(envelope)
-    .execute(&mut *tx)
-    .await
-    .map_err(PersistenceError::Query)?;
+    .await?;
     sqlx::query(
         "update github_catalog.repository_analysis_requests
          set status = 'pending', outbox_message_id = $2 where request_id = $1",
@@ -447,37 +437,35 @@ pub async fn dispatch_due_repository_analysis(
     })
 }
 
-/// Consumes one completion fact and links its opaque result to the matching pending request.
+/// Consumes one completion fact and links its opaque result to the matching pending request, in the
+/// transaction of the caller, which also holds the inbox row of the message.
 ///
 /// # Errors
 ///
-/// Returns [`WatchError`] when persistence or payload serialization fails.
+/// Returns [`WatchError::Persistence`] when a statement fails, and another [`WatchError`], before
+/// anything was written, when the fact cannot be stored.
 pub async fn consume_repository_analysis_completed(
-    database: &Database,
-    message_id: Uuid,
+    connection: &mut PgConnection,
     completed: &RepositoryAnalysisCompleted,
 ) -> Result<TerminalFactOutcome, WatchError> {
     consume_terminal_fact(
-        database,
-        message_id,
-        COMPLETED_SUBJECT,
+        connection,
         completed,
-        "completed",
-        Some(completed.analysis_result_ref.to_wire()),
-        None,
-        None,
+        &Terminal::Completed {
+            result: completed.analysis_result_ref.to_wire(),
+        },
     )
     .await
 }
 
-/// Consumes one failure fact and closes the matching pending request without a result reference.
+/// Consumes one failure fact and closes the matching pending request without a result reference, in
+/// the transaction of the caller.
 ///
 /// # Errors
 ///
-/// Returns [`WatchError`] when persistence or payload serialization fails.
+/// The same as for [`consume_repository_analysis_completed`].
 pub async fn consume_repository_analysis_failed(
-    database: &Database,
-    message_id: Uuid,
+    connection: &mut PgConnection,
     failed: &RepositoryAnalysisFailed,
 ) -> Result<TerminalFactOutcome, WatchError> {
     let failure_code = match failed.failure_code {
@@ -488,14 +476,12 @@ pub async fn consume_repository_analysis_failed(
         _ => return Err(WatchError::InvalidStoredIdentity),
     };
     consume_terminal_fact(
-        database,
-        message_id,
-        FAILED_SUBJECT,
+        connection,
         failed,
-        "failed",
-        None,
-        Some(failure_code),
-        Some(failed.retryable),
+        &Terminal::Failed {
+            code: failure_code,
+            retryable: failed.retryable,
+        },
     )
     .await
 }
@@ -618,51 +604,35 @@ fn digest_value(value: &impl serde::Serialize) -> Result<ContentDigest, WatchErr
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the terminal contract supplies identity while the caller supplies its explicit state transition fields"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "inbox claiming, exact matching, result linkage, and acknowledgement must commit atomically"
-)]
-async fn consume_terminal_fact<T>(
-    database: &Database,
-    message_id: Uuid,
-    subject: &str,
-    terminal: &T,
-    status: &str,
-    analysis_result_ref: Option<String>,
-    failure_code: Option<&str>,
-    retryable: Option<bool>,
-) -> Result<TerminalFactOutcome, WatchError>
-where
-    T: serde::Serialize + TerminalIdentity,
-{
-    let payload = serde_json::to_value(terminal).map_err(WatchError::Serialization)?;
-    let mut tx = database
-        .pool()
-        .begin()
-        .await
-        .map_err(PersistenceError::Query)?;
-    let claimed = sqlx::query(
-        "insert into github_catalog.inbox_events (message_id, subject, payload)
-         values ($1, $2, $3) on conflict do nothing",
-    )
-    .bind(message_id)
-    .bind(subject)
-    .bind(payload)
-    .execute(&mut *tx)
-    .await
-    .map_err(PersistenceError::Query)?
-    .rows_affected();
-    if claimed == 0 {
-        tx.commit().await.map_err(PersistenceError::Query)?;
-        return Ok(TerminalFactOutcome::Duplicate);
-    }
+/// How Knowledge ended a request.
+enum Terminal {
+    Completed { result: String },
+    Failed { code: &'static str, retryable: bool },
+}
+
+async fn consume_terminal_fact<T: TerminalIdentity>(
+    connection: &mut PgConnection,
+    fact: &T,
+    terminal: &Terminal,
+) -> Result<TerminalFactOutcome, WatchError> {
+    // Every value is formed before the first statement, so an invalid fact writes nothing.
+    let uuid = |value: String| {
+        value
+            .parse::<Uuid>()
+            .map_err(|_| WatchError::InvalidStoredIdentity)
+    };
+    let owner_ref = fact.owner().to_string();
+    let request_id = uuid(fact.request_id().to_string())?;
+    let repository_id = uuid(fact.repository_id().to_string())?;
+    let numeric_id = i64::try_from(fact.github_repository_numeric_id())
+        .map_err(|_| WatchError::InvalidStoredIdentity)?;
     let source_revision =
-        serde_json::to_value(terminal.source_revision()).map_err(WatchError::Serialization)?;
-    let result_ref_for_link = analysis_result_ref.clone();
+        serde_json::to_value(fact.source_revision()).map_err(WatchError::Serialization)?;
+    let (status, result, failure) = match terminal {
+        Terminal::Completed { result } => ("completed", Some(result), None),
+        Terminal::Failed { code, retryable } => ("failed", None, Some((*code, *retryable))),
+    };
+
     let changed = sqlx::query(
         "update github_catalog.repository_analysis_requests
          set status = $2, analysis_result_ref = $3, failure_code = $4, retryable = $5,
@@ -670,38 +640,23 @@ where
          where request_id = $1 and owner_ref = $6 and repository_id = $7
            and github_repository_numeric_id = $8 and source_revision = $9 and status = 'pending'",
     )
-    .bind(
-        terminal
-            .request_id()
-            .to_string()
-            .parse::<Uuid>()
-            .map_err(|_| WatchError::InvalidStoredIdentity)?,
-    )
+    .bind(request_id)
     .bind(status)
-    .bind(analysis_result_ref)
-    .bind(failure_code)
-    .bind(retryable)
-    .bind(terminal.owner().to_string())
-    .bind(
-        terminal
-            .repository_id()
-            .to_string()
-            .parse::<Uuid>()
-            .map_err(|_| WatchError::InvalidStoredIdentity)?,
-    )
-    .bind(
-        i64::try_from(terminal.github_repository_numeric_id())
-            .map_err(|_| WatchError::InvalidStoredIdentity)?,
-    )
+    .bind(result)
+    .bind(failure.map(|(code, _)| code))
+    .bind(failure.map(|(_, retryable)| retryable))
+    .bind(&owner_ref)
+    .bind(repository_id)
+    .bind(numeric_id)
     .bind(source_revision)
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(PersistenceError::Query)?
     .rows_affected();
-    if changed == 1
-        && status == "completed"
-        && let Some(analysis_result_ref) = result_ref_for_link
-    {
+    if changed == 0 {
+        return Ok(TerminalFactOutcome::Ignored);
+    }
+    if let Some(result) = result {
         sqlx::query(
             "insert into github_catalog.repository_analysis_links
                  (owner_ref, repository_id, request_id, analysis_result_ref, completed_at)
@@ -712,37 +667,15 @@ where
                  completed_at = excluded.completed_at
              where repository_analysis_links.request_id < excluded.request_id",
         )
-        .bind(terminal.owner().to_string())
-        .bind(
-            terminal
-                .repository_id()
-                .to_string()
-                .parse::<Uuid>()
-                .map_err(|_| WatchError::InvalidStoredIdentity)?,
-        )
-        .bind(
-            terminal
-                .request_id()
-                .to_string()
-                .parse::<Uuid>()
-                .map_err(|_| WatchError::InvalidStoredIdentity)?,
-        )
-        .bind(analysis_result_ref)
-        .execute(&mut *tx)
+        .bind(owner_ref)
+        .bind(repository_id)
+        .bind(request_id)
+        .bind(result)
+        .execute(connection)
         .await
         .map_err(PersistenceError::Query)?;
     }
-    sqlx::query("update github_catalog.inbox_events set consumed_at = now() where message_id = $1")
-        .bind(message_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(PersistenceError::Query)?;
-    tx.commit().await.map_err(PersistenceError::Query)?;
-    Ok(if changed == 1 {
-        TerminalFactOutcome::Resolved
-    } else {
-        TerminalFactOutcome::Ignored
-    })
+    Ok(TerminalFactOutcome::Resolved)
 }
 
 trait TerminalIdentity {

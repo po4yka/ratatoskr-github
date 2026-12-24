@@ -139,7 +139,7 @@ async fn metadata_delta_queues_and_dispatches_one_analysis_request()
         AnalysisDispatch::NotDue
     );
     let requested: i64 = sqlx::query_scalar(
-        "select count(*) from github_catalog.outbox_events
+        "select count(*) from github_catalog.outbox
          where subject = 'evt.knowledge.repository_analysis.requested.v1'",
     )
     .fetch_one(database.database.pool())
@@ -240,8 +240,7 @@ async fn a_repository_that_returns_to_an_earlier_state_is_requested_again()
         };
         assert_eq!(
             consume_repository_analysis_completed(
-                &database.database,
-                uuid::Uuid::now_v7(),
+                &mut *database.database.pool().acquire().await?,
                 &completion
             )
             .await?,
@@ -300,7 +299,7 @@ async fn matching_completion_resolves_the_pending_request_once()
         return Err("one queued request must dispatch".into());
     };
     let payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from github_catalog.outbox_events
+        "select payload from github_catalog.outbox
          where subject = 'evt.knowledge.repository_analysis.requested.v1'",
     )
     .fetch_one(database.database.pool())
@@ -321,8 +320,7 @@ async fn matching_completion_resolves_the_pending_request_once()
     };
     assert_eq!(
         consume_repository_analysis_completed(
-            &database.database,
-            uuid::Uuid::now_v7(),
+            &mut *database.database.pool().acquire().await?,
             &completion
         )
         .await?,

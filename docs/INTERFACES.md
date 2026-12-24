@@ -62,7 +62,7 @@ row id, which the relay sends as `Nats-Msg-Id`. Besides the operation reports ab
 
 ## Inbound facts
 
-Three Edge-provisioned durables on `ratatoskr_events` are verified, never created:
+Three Edge-provisioned durables on `ratatoskr_events` are read, never created:
 `evt.knowledge.repository_analysis.completed.v1` and `evt.knowledge.repository_analysis.failed.v1`
 (producer `ratatoskr-knowledge`, tenant required and equal to the payload owner) settle the
 matching request through the idempotent inbox, and `evt.vault.backup_policy.acknowledged.v1`

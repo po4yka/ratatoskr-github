@@ -11,21 +11,20 @@ use ratatoskr_github_catalog::test_support::TestDatabase;
 use ratatoskr_github_catalog::{
     CredentialKey, TokenPermissions, VerifiedGithubAccount, connect_pat,
 };
-use ratatoskr_github_catalog_service::Lifecycle;
-use ratatoskr_github_catalog_service::bus::{Bus, BusError, BusSettings};
+use ratatoskr_github_catalog_service::bus::Workers;
 use ratatoskr_github_catalog_service::sync_worker::SyncWorker;
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
 use secrecy::SecretString;
 use serde_json::json;
-use tokio::sync::watch;
 use uuid::Uuid;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod bus_support;
 use bus_support::{
-    BROKER, COMMANDS_STREAM, EVENTS_STREAM, GITHUB_DURABLES, REPORTED_SUBJECT, SYNC_DURABLE,
-    SYNC_SUBJECT, TestResult, broker_url, eventually, provision, publish_acked,
+    BROKER, COMMANDS_STREAM, EVENTS_STREAM, GITHUB_DURABLES, REPORTED_SUBJECT, Running,
+    SYNC_DURABLE, SYNC_SUBJECT, TestResult, broker_url, eventually, provision, publish_acked,
+    test_settings,
 };
 
 const PAT: &str = "synthetic-pat-for-sync-bus";
@@ -78,38 +77,19 @@ async fn github(delay: Duration) -> MockServer {
     server
 }
 
-struct Running {
-    stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<Result<(), BusError>>,
-}
-
-impl Running {
-    async fn start(
-        database: &TestDatabase,
-        github: &MockServer,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        let worker = SyncWorker::new(
-            ReqwestGithubApi::for_base_url(&github.uri())?,
-            Some(CredentialKey::from_hex(KEY_HEX, "test-1")?),
-        );
-        let bus = Bus::connect(&BusSettings {
-            url: broker_url(),
-            nkey_seed_path: None,
-        })
-        .await?
-        .with_sync_worker(worker);
-        let lifecycle = Lifecycle::starting();
-        lifecycle.mark_ready();
-        let (stop, shutdown) = watch::channel(false);
-        let task = tokio::spawn(bus.supervise(database.database.clone(), lifecycle, shutdown));
-        Ok(Self { stop, task })
-    }
-
-    async fn stop(self) -> TestResult {
-        self.stop.send(true)?;
-        self.task.await??;
-        Ok(())
-    }
+async fn start(
+    database: &TestDatabase,
+    github: &MockServer,
+) -> Result<Running, Box<dyn std::error::Error>> {
+    let worker = SyncWorker::new(
+        ReqwestGithubApi::for_base_url(&github.uri())?,
+        Some(CredentialKey::from_hex(KEY_HEX, "test-1")?),
+    );
+    let workers = Workers {
+        sync_worker: Some(worker),
+        ..Workers::default()
+    };
+    Running::start(&test_settings(), database, workers).await
 }
 
 async fn connected_user(database: &TestDatabase) -> Result<Uuid, Box<dyn std::error::Error>> {
@@ -135,9 +115,20 @@ async fn publish_command(
     context: &jetstream::Context,
     user: Uuid,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
-    let command_id = Uuid::now_v7();
     let operation_id = Uuid::now_v7();
-    let envelope = json!({
+    let command = command(Uuid::now_v7(), operation_id, user);
+    publish_acked(
+        context,
+        SYNC_SUBJECT,
+        Uuid::now_v7(),
+        serde_json::to_vec(&command)?,
+    )
+    .await?;
+    Ok(operation_id)
+}
+
+fn command(command_id: Uuid, operation_id: Uuid, user: Uuid) -> serde_json::Value {
+    json!({
         "command_id": command_id,
         "command_type": "github.sync.requested.v1",
         "issued_at": "2026-08-25T00:00:00Z",
@@ -147,15 +138,7 @@ async fn publish_command(
         "tenant_id": format!("user:{user}"),
         "schema_version": 1,
         "payload": {"mode": "full"},
-    });
-    publish_acked(
-        context,
-        SYNC_SUBJECT,
-        command_id,
-        serde_json::to_vec(&envelope)?,
-    )
-    .await?;
-    Ok(operation_id)
+    })
 }
 
 /// The statuses that the events stream holds for `operation_id`, in stream order.
@@ -217,7 +200,7 @@ async fn a_scheduled_command_synchronizes_the_account_and_reports_its_operation(
     let database = TestDatabase::create().await?;
     let user = connected_user(&database).await?;
     let github = github(Duration::ZERO).await;
-    let running = Running::start(&database, &github).await?;
+    let running = start(&database, &github).await?;
 
     // A message that nobody can answer for is terminated and does not block the next one.
     publish_acked(&context, SYNC_SUBJECT, Uuid::now_v7(), b"{}".to_vec()).await?;
@@ -243,7 +226,7 @@ async fn a_restart_during_the_scan_finishes_the_command_without_a_redelivery() -
     let database = TestDatabase::create().await?;
     let user = connected_user(&database).await?;
     let slow = github(Duration::from_mins(1)).await;
-    let running = Running::start(&database, &slow).await?;
+    let running = start(&database, &slow).await?;
     let operation_id = publish_command(&context, user).await?;
     eventually("the scan to reach GitHub", || async {
         let requests = slow.received_requests().await.unwrap_or_default();
@@ -258,7 +241,7 @@ async fn a_restart_during_the_scan_finishes_the_command_without_a_redelivery() -
     running.stop().await?;
 
     let fast = github(Duration::ZERO).await;
-    let restarted = Running::start(&database, &fast).await?;
+    let restarted = start(&database, &fast).await?;
 
     assert_eq!(terminal(&context, operation_id).await?, COMPLETE);
     restarted.stop().await?;
@@ -267,18 +250,30 @@ async fn a_restart_during_the_scan_finishes_the_command_without_a_redelivery() -
 }
 
 #[tokio::test]
-async fn a_missing_sync_durable_refuses_to_start() -> TestResult {
+async fn a_command_that_arrives_again_is_neither_run_nor_reported_again() -> TestResult {
     let _broker = BROKER.lock().await;
     let client = async_nats::connect(&broker_url()).await?;
-    provision(&client, &GITHUB_DURABLES[..3]).await?;
-    let missing = Bus::connect(&BusSettings {
-        url: broker_url(),
-        nkey_seed_path: None,
-    })
-    .await;
-    assert!(
-        matches!(missing, Err(BusError::Durable { durable }) if durable == SYNC_DURABLE),
-        "got {missing:?}"
-    );
+    let context = provision(&client, &GITHUB_DURABLES).await?;
+    let database = TestDatabase::create().await?;
+    let user = connected_user(&database).await?;
+    let github = github(Duration::ZERO).await;
+    let running = start(&database, &github).await?;
+    let operation_id = Uuid::now_v7();
+    let bytes = serde_json::to_vec(&command(Uuid::now_v7(), operation_id, user))?;
+
+    // Another message id each time, so the stream does not drop the repeat: twice before the scan
+    // can end, and once after it.
+    for _ in 0..2 {
+        publish_acked(&context, SYNC_SUBJECT, Uuid::now_v7(), bytes.clone()).await?;
+    }
+    assert_eq!(terminal(&context, operation_id).await?, COMPLETE);
+    publish_acked(&context, SYNC_SUBJECT, Uuid::now_v7(), bytes).await?;
+    let next = publish_command(&context, user).await?;
+    assert_eq!(terminal(&context, next).await?, COMPLETE);
+
+    assert_eq!(reported(&context, operation_id).await?, COMPLETE);
+    assert_eq!(outstanding(&context).await?, 0);
+    running.stop().await?;
+    database.cleanup().await?;
     Ok(())
 }

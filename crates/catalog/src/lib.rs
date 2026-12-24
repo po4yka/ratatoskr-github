@@ -19,6 +19,7 @@ mod envelopes;
 mod identity;
 mod incremental;
 mod list_mutations;
+pub mod messaging;
 mod metadata;
 mod modes;
 mod mutation_trail;
@@ -42,9 +43,9 @@ pub mod test_support;
 
 pub use account_erasure::{AccountErasureError, erase_account};
 pub use backup_policy::{
-    BackupPolicyError, BackupPolicyInput, FeedbackOutcome, POLICY_DEBOUNCE, PolicyFeedback,
-    PublicationOutcome, derive_backup_policy, latest_backup_policy_feedback,
-    mark_backup_policy_dirty, publish_due_backup_policy, record_backup_policy_acknowledgment,
+    BackupPolicyError, BackupPolicyInput, POLICY_DEBOUNCE, PolicyFeedback, PublicationOutcome,
+    derive_backup_policy, latest_backup_policy_feedback, mark_backup_policy_dirty,
+    publish_due_backup_policy, record_backup_policy_acknowledgment,
 };
 pub use commands::{AcceptedSyncCommand, SyncCommandError, accept_sync_command};
 pub use config::{

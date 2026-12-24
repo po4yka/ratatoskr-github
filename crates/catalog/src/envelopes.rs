@@ -1,7 +1,7 @@
 //! Complete bus envelopes for the two producers' outbox rows (XR-021 CONTRACTS.md S02 and S09).
 //!
-//! An outbox row stores the whole canonical envelope, never a bare payload, and its `message_id`
-//! is the envelope's `event_id` or `command_id` so the relay can use it as the `Nats-Msg-Id`.
+//! An outbox message holds the whole canonical envelope, never a bare payload. Its identity and its
+//! subject come from the envelope.
 
 use ratatoskr_backup_contracts::{DesiredBackupPolicy, VaultBackupPolicyApplyRequested};
 use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope, WarningEnvelope};
@@ -14,18 +14,12 @@ use ratatoskr_identifiers::{
     CommandId, EntityRef, EventId, Extensions, OperationId, SafeMessage, TenantRef, WireTimestamp,
 };
 use ratatoskr_operation_contracts::{OperationReported, OperationStage, OperationStatus};
+use ratatoskr_service_runtime::OutboxMessage;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::commands::SyncCommandError;
-use crate::database::PersistenceError;
-
-/// Class-prefixed outbox subject of the repository analysis request fact.
-pub(crate) const ANALYSIS_REQUESTED_SUBJECT: &str =
-    "evt.knowledge.repository_analysis.requested.v1";
-/// Class-prefixed outbox subject of the Vault policy command.
-pub(crate) const BACKUP_POLICY_APPLY_SUBJECT: &str = "cmd.vault.backup_policy.apply_requested.v1";
-/// Class-prefixed outbox subject of the operation report for Platform.
-const OPERATION_REPORTED_SUBJECT: &str = "evt.platform.operation.reported.v1";
+use crate::messaging::enqueue;
 
 const PRODUCER: &str = "ratatoskr-github";
 
@@ -40,11 +34,11 @@ pub(crate) enum EnvelopeBuildError {
     Encode(#[source] serde_json::Error),
 }
 
-/// Wraps a repository analysis request in the event envelope stored in the outbox.
+/// Wraps a repository analysis request in its event envelope.
 pub(crate) fn analysis_requested_envelope(
     event_id: Uuid,
     request: &RepositoryAnalysisRequested,
-) -> Result<serde_json::Value, EnvelopeBuildError> {
+) -> Result<OutboxMessage, EnvelopeBuildError> {
     owner_event_envelope(
         event_id,
         RepositoryAnalysisRequested::event_type(),
@@ -57,7 +51,7 @@ pub(crate) fn analysis_requested_envelope(
     )
 }
 
-/// Wraps a fact about one owner in the event envelope stored in the outbox.
+/// Wraps a fact about one owner in its event envelope.
 pub(crate) fn owner_event_envelope<P: EventPayload>(
     event_id: Uuid,
     event_type: EventType,
@@ -65,7 +59,7 @@ pub(crate) fn owner_event_envelope<P: EventPayload>(
     correlation_id: EntityRef,
     owner: TenantRef,
     payload: &P,
-) -> Result<serde_json::Value, EnvelopeBuildError> {
+) -> Result<OutboxMessage, EnvelopeBuildError> {
     let mut envelope = EventEnvelope {
         event_id: EventId(event_id),
         event_type,
@@ -82,14 +76,14 @@ pub(crate) fn owner_event_envelope<P: EventPayload>(
     envelope
         .set_payload(payload)
         .map_err(|_| EnvelopeBuildError::Identity)?;
-    serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
+    OutboxMessage::event(&envelope).map_err(EnvelopeBuildError::Encode)
 }
 
-/// Wraps one desired policy version in the catalog-wide command envelope stored in the outbox.
+/// Wraps one desired policy version in the catalog-wide command envelope.
 pub(crate) fn backup_policy_apply_envelope(
     command_id: Uuid,
     policy: DesiredBackupPolicy,
-) -> Result<serde_json::Value, EnvelopeBuildError> {
+) -> Result<OutboxMessage, EnvelopeBuildError> {
     let version_ref = EntityRef::parse(&format!("backup_policy:{}", policy.policy_version))
         .map_err(|_| EnvelopeBuildError::Identity)?;
     let mut envelope = CommandEnvelope {
@@ -111,7 +105,7 @@ pub(crate) fn backup_policy_apply_envelope(
             extensions: Extensions::default(),
         })
         .map_err(|_| EnvelopeBuildError::Identity)?;
-    serde_json::to_value(&envelope).map_err(EnvelopeBuildError::Encode)
+    OutboxMessage::command(&envelope).map_err(EnvelopeBuildError::Encode)
 }
 
 /// The phase of a running synchronization.
@@ -248,23 +242,13 @@ impl Report {
 
 /// Stores one report about the operation of `owner_ref` in the outbox.
 pub(crate) async fn enqueue_operation_report(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    connection: &mut PgConnection,
     owner_ref: &str,
     operation_id: Uuid,
     report: Report,
 ) -> Result<(), SyncCommandError> {
-    let event_id = Uuid::now_v7();
-    let envelope = operation_reported_envelope(event_id, owner_ref, operation_id, report)?;
-    sqlx::query(
-        "insert into github_catalog.outbox_events (message_id, subject, payload)
-         values ($1, $2, $3)",
-    )
-    .bind(event_id)
-    .bind(OPERATION_REPORTED_SUBJECT)
-    .bind(envelope)
-    .execute(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
+    let message = operation_reported_envelope(Uuid::now_v7(), owner_ref, operation_id, report)?;
+    enqueue(connection, &message).await?;
     Ok(())
 }
 
@@ -273,7 +257,7 @@ fn operation_reported_envelope(
     owner_ref: &str,
     operation_id: Uuid,
     report: Report,
-) -> Result<serde_json::Value, EnvelopeBuildError> {
+) -> Result<OutboxMessage, EnvelopeBuildError> {
     let operation = EntityRef::parse(&format!("operation:{operation_id}"))
         .map_err(|_| EnvelopeBuildError::Identity)?;
     owner_event_envelope(

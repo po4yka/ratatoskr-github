@@ -2,12 +2,16 @@
 
 How the service talks to the fleet bus, the capability route it offers to clients, and the byte route it offers to Knowledge.
 
+The relay, the inbox, the consumers and their supervision come from the crate `ratatoskr-service-runtime`. [Service runtime](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md) says how they behave: batches, delays, restarts and cleanup. This file says what the catalog adds.
+
 ## Connection
 
 - `RATATOSKR__BUS__URL` turns the bus on. Without it, outbox rows are stored and wait: nothing is relayed, consumed or observed.
 - A loopback broker may use `nats://`. Any other host needs `tls://` and `RATATOSKR__BUS__NKEY_SEED_PATH`, an absolute path. The URL carries no credentials, path or query.
 - The connection uses the inbox prefix `_INBOX_github`. The identity of the service may subscribe to `_INBOX_github.>` and to nothing else.
-- When the broker connection is lost, or a supervised bus task stops, the service stops being ready and the process ends with an error. Bus tasks get 5 s to finish at shutdown.
+- One connection attempt takes 3 s at most, and reads the seed again. While the broker does not answer, the service serves its routes, is not ready, and tries again.
+- The first connection starts the relay and the consumers. The dispatch of due work, the watch observer and the sync worker need no broker and start at once.
+- A bus task that fails starts again after a delay. It never ends the process. At a stop, the bus tasks and the open requests share the shutdown limit.
 
 Tests: `services/catalog/tests/authorized_bus.rs`, `services/catalog/tests/bus_process.rs`, `crates/catalog/tests/config.rs`.
 
@@ -22,25 +26,32 @@ Each outbox row stores the complete canonical envelope. The envelope id is the r
 | `evt.platform.operation.reported.v1` | `EventEnvelope` around `OperationReported`, producer `ratatoskr-github` ([sync-scheduling](sync-scheduling.md)) | the owner |
 | `evt.platform.notification.raised.v1` | `EventEnvelope` around `NotificationRaised`, producer `ratatoskr-github` ([a refused token](account-credential-reconnect.md#a-refused-token)) | the owner |
 
-- The relay publishes these four subjects only. A row with another subject stops the relay with an error.
-- The relay looks for work every second, takes up to 32 rows and dispatches up to 64 per tick.
-- `published_at` is set only after the broker acknowledges the publish. The wait for that acknowledgement is 5 s.
-- A failure increments `attempt_count`, stores `last_error` (`publish_failed`, `ack_failed`, `ack_timeout` or `payload_too_large`) and moves `next_attempt_at` forward by an exponential delay of at most 300 s.
-- An envelope that does not fit the server's `max_payload` minus 1024 bytes gets `undeliverable_at` at once. It is not retried, it is counted in `github_catalog_outbox_undeliverable_total`, and it never affects readiness.
+- The table `outbox` accepts these four subjects only. A message with another subject fails the transaction that queues it.
+- The order is independent: a message that fails does not hold the later ones back.
+- `published_at` is set only after the broker acknowledges the publish.
+- An envelope that does not fit the server's `max_payload` minus 1024 bytes gets `undeliverable_at` at once. It is not retried, and it never affects readiness. The gauge `github_catalog_outbox_undeliverable` counts such rows, and a person must repair them.
+- A denied publish looks like a missing acknowledgement. The NATS server log names it a `Publish Violation`.
 
-Tests: `services/catalog/tests/bus.rs`, `services/catalog/tests/bus_health.rs`.
+Tests: `crates/catalog/tests/messaging_tables.rs`, `services/catalog/tests/bus.rs`, `services/catalog/tests/bus_health.rs`.
 
-## Publisher health
+## Readiness
 
-- `/ready` reports `bus_publish` as failing when a pass had a failed publish and the oldest publishable row has at least 3 attempts or is older than 300 s.
-- It recovers when that row is no longer stuck, or when no row waits. A pass without a failure behind a row that is still stuck does not clear the report.
-- An unhealthy publisher does not stop the relay. It keeps trying.
+With a bus URL, `/ready` answers 200 only when every component works. `failing` holds one entry `<component>: <reason>` for each that does not. Without a bus URL there is no component.
 
-Tests: `services/catalog/tests/bus_health.rs`.
+| Component | Works when |
+|---|---|
+| `bus` | The first connection was made. It does not follow the connection later; the consumers do |
+| `outbox` | The relay runs, and its oldest waiting message is not stuck |
+| `dispatch` | Due analysis requests and the changed backup policy reach the outbox |
+| `watch_observer` | The observer runs. It does not exist when the observer is disabled |
+| `sync_worker` | The worker for the sync commands runs |
+| the name of each durable below | Its consumer found the durable as expected and has a connection |
+
+Tests: `services/catalog/tests/bus_health.rs`, `services/catalog/tests/bus_process.rs`, `services/catalog/tests/admin.rs`.
 
 ## Consumed messages
 
-The service verifies four durables at start and never creates one. A missing durable, or one with another configuration, stops the start.
+The service reads four durables and never creates one. When a durable is missing or has another configuration, only its own consumer waits. It looks again after a delay, and the other tasks work.
 
 | Stream | Durable | Subject | Producer |
 |---|---|---|---|
@@ -49,11 +60,11 @@ The service verifies four durables at start and never creates one. A missing dur
 | `ratatoskr_events` | `ratatoskr_github_policy_acknowledged` | `evt.vault.backup_policy.acknowledged.v1` | `ratatoskr-vault` |
 | `ratatoskr_commands` | `ratatoskr_github_sync_requests` | `cmd.github.sync.requested.v1` | `ratatoskr-platform` |
 
-- The expected configuration is pull, explicit acknowledgement, an ack wait of 30 s (300 s for `ratatoskr_github_sync_requests`), deliver all, and unlimited deliveries.
-- A message is acknowledged only after its outcome is committed. The inbox key is the envelope event id or command id, so a redelivery changes nothing.
-- A message that can never be processed is terminated: a broken envelope, a wrong type or producer, or a tenant that differs from the payload owner.
+- The expected configuration is pull, the one subject as the filter, explicit acknowledgement, an ack wait of 30 s (300 s for `ratatoskr_github_sync_requests`), and unlimited deliveries. The deliver policy is not compared.
+- A message is acknowledged only after its outcome is committed. The inbox key is the durable with the envelope event id or command id, so a redelivery changes nothing.
+- A message that can never be processed is terminated: a broken envelope, a wrong type or producer, or a tenant that differs from the payload owner. When it has an id, the inbox records it as `rejected`.
 - A sync command is acknowledged when it is queued. [sync-scheduling](sync-scheduling.md) says what follows.
-- A persistence failure asks for redelivery after 2 s.
+- A persistence failure rolls everything back and asks for redelivery after 2 s.
 
 Tests: `services/catalog/tests/bus.rs`, `services/catalog/tests/sync_bus.rs`, `services/catalog/tests/authorized_bus.rs`.
 
