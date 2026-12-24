@@ -249,7 +249,7 @@ impl Fixture {
         .bind(list)
         .fetch_one(self.database.database.pool())
         .await?;
-        self.enter(&owner, number, OffsetDateTime::now_utc())
+        self.enter(&owner, number, time("2026-02-01T00:00:00Z")?)
             .await?;
         self.execute(
             sqlx::query(

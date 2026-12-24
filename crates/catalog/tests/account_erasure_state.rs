@@ -207,7 +207,7 @@ async fn erasure_takes_the_place_of_a_repository_from_the_erased_user_only() -> 
     let kept = owner(&database).await?;
     let own = repository(&database, 1).await?;
     let shared = repository(&database, 2).await?;
-    let now = time::OffsetDateTime::now_utc();
+    let now = time::OffsetDateTime::UNIX_EPOCH;
     for (owner, repository_id) in [(&erased, own), (&erased, shared), (&kept, shared)] {
         enter_user_repository(&database.database, &owner.reference, repository_id, now).await?;
     }
