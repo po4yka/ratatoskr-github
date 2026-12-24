@@ -389,6 +389,7 @@ async fn record_ingest(
     .execute(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    crate::backup_policy::mark_backup_policy_dirty_in_tx(&mut transaction).await?;
     transaction.commit().await.map_err(PersistenceError::Query)
 }
 

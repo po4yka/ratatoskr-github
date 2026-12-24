@@ -110,6 +110,28 @@ async fn seed_membership(
     Ok(())
 }
 
+/// Gives the repository a mode that the backup policy covers.
+async fn mirror(
+    database: &Database,
+    repository_id: Uuid,
+) -> Result<(), Box<dyn std::error::Error>> {
+    sqlx::query("update github_catalog.repositories set mode = 'auto' where repository_id = $1")
+        .bind(repository_id)
+        .execute(database.pool())
+        .await?;
+    Ok(())
+}
+
+/// How often the backup policy was marked as changed.
+async fn policy_marks(database: &Database) -> Result<i64, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(
+        "select coalesce(max(dirty_generation), 0)
+         from github_catalog.backup_policy_publication_cursor",
+    )
+    .fetch_one(database.pool())
+    .await?)
+}
+
 fn list_add_request(list_id: Uuid, key: &str) -> MutationRequest {
     MutationRequest::ListMemberAdd {
         repository: RepositoryRef {
@@ -178,6 +200,8 @@ async fn adding_a_list_preserves_the_repositorys_other_live_lists()
     seed_membership(&database.database, list_a, repository_id, true).await?;
     seed_membership(&database.database, list_b, repository_id, true).await?;
 
+    mirror(&database.database, repository_id).await?;
+
     let context = context_for(account_id);
     let outcome = execute_mutation(
         &database.database,
@@ -191,6 +215,7 @@ async fn adding_a_list_preserves_the_repositorys_other_live_lists()
     .await?;
 
     assert_eq!(outcome.status, MutationStatus::Applied);
+    assert_eq!(policy_marks(&database.database).await?, 1);
     let received = server.received_requests().await.ok_or("no requests")?;
     let write_body = received
         .iter()
@@ -250,6 +275,8 @@ async fn removing_a_list_leaves_remaining_memberships_in_place()
     seed_membership(&database.database, list_b, repository_id, true).await?;
     seed_membership(&database.database, list_c, repository_id, true).await?;
 
+    mirror(&database.database, repository_id).await?;
+
     let context = context_for(account_id);
     let outcome = execute_mutation(
         &database.database,
@@ -263,6 +290,7 @@ async fn removing_a_list_leaves_remaining_memberships_in_place()
     .await?;
 
     assert_eq!(outcome.status, MutationStatus::Applied);
+    assert_eq!(policy_marks(&database.database).await?, 1);
     let received = server.received_requests().await.ok_or("no requests")?;
     let write_body = received
         .iter()

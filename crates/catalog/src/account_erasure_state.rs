@@ -5,7 +5,8 @@
 //! repository, its children and its README bytes only when no remaining owner row references them.
 
 use crate::PersistenceError;
-use crate::backup_policy::mark_backup_policy_dirty_in_tx;
+use crate::backup_policy::erase_user_from_policies_in_tx;
+use ratatoskr_identifiers::TenantRef;
 
 type Transaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
@@ -46,16 +47,14 @@ const README_IN_REQUEST: &str = "source_revision #>> '{readme,content_ref,digest
 /// caller's transaction.
 pub(crate) async fn erase_owner_state(
     transaction: &mut Transaction<'_>,
+    owner: TenantRef,
     owner_ref: &str,
 ) -> Result<(), PersistenceError> {
     capture_candidates(transaction, owner_ref).await?;
     delete_owner_rows(transaction, owner_ref).await?;
-    let collected = collect_unreferenced_repositories(transaction).await?;
+    collect_unreferenced_repositories(transaction).await?;
     collect_unreferenced_readme_bytes(transaction).await?;
-    if collected > 0 {
-        mark_backup_policy_dirty_in_tx(transaction).await?;
-    }
-    Ok(())
+    erase_user_from_policies_in_tx(transaction, owner).await
 }
 
 /// Runs one erasure statement. Every statement is a literal or is composed by `format!` from the
@@ -160,7 +159,7 @@ async fn delete_owner_rows(
         format!(
             "delete from github_catalog.pending_sync_commands where account_id in ({OWNER_ACCOUNTS})"
         ),
-        // An envelope without a tenant is catalog-wide (the Vault policy command) and stays. An
+        // The Vault policy command has no tenant; `erase_user_from_policies_in_tx` covers it. An
         // inbox row names no owner.
         "delete from github_catalog.outbox where payload ->> 'tenant_id' = $1".to_owned(),
         "delete from github_catalog.repository_action_attempts where owner_ref = $1".to_owned(),
@@ -209,11 +208,10 @@ async fn delete_owner_rows(
     Ok(())
 }
 
-/// Deletes each candidate that no remaining owner row references, with its catalog children, and
-/// returns how many repositories were removed.
+/// Deletes each candidate that no remaining owner row references, with its catalog children.
 async fn collect_unreferenced_repositories(
     transaction: &mut Transaction<'_>,
-) -> Result<u64, PersistenceError> {
+) -> Result<(), PersistenceError> {
     // Besides the foreign-keyed owner tables, another owner's action attempt (keyed by the numeric
     // provider id) also keeps the repository alive; the erased owner's own were deleted already.
     let mut conditions: Vec<String> = OWNER_REFERENCES
@@ -269,7 +267,8 @@ async fn collect_unreferenced_repositories(
          where repository_id in (select repository_id from erasure_doomed)",
         None,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 /// Deletes README bytes whose digest was named only by rows that are now gone.

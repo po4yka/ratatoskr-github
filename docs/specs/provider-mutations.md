@@ -25,7 +25,7 @@ The service uses the star write through the [repository API](repository-interact
 - A key succeeds once. A retry of a successful key makes no provider call and adds no second successful row. A failure or a refusal does not use the key up, so the retry goes to GitHub again.
 - Starring a repository that is already starred keeps its recorded star time.
 - When GitHub confirmed the write and a local step failed after it, the result says so. The write is never undone.
-- A confirmed new star or unstar marks the backup policy as changed.
+- A confirmed new star or unstar, a list filing and a list removal mark the backup policy as changed.
 
 Tests: `crates/catalog/tests/mutation_flow.rs`.
 

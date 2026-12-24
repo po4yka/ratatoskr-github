@@ -55,7 +55,7 @@ pub async fn erase_account(
         .await
         .map_err(PersistenceError::Query)?;
     let outcome = outcome_for(&mut transaction, &owner_ref).await?;
-    erase_owner_state(&mut transaction, &owner_ref).await?;
+    erase_owner_state(&mut transaction, tenant, &owner_ref).await?;
     let inserted = sqlx::query(
         "insert into github_catalog.account_erasure_operations (operation_id, owner_digest, outcome)
          values ($1, $2, $3) on conflict (operation_id) do nothing",

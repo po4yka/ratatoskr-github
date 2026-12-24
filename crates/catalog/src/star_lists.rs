@@ -360,6 +360,8 @@ async fn apply_list_authority_and_complete(
     .await
     .map_err(crate::database::PersistenceError::Query)?;
 
+    crate::backup_policy::mark_backup_policy_dirty_in_tx(&mut transaction).await?;
+
     transaction
         .commit()
         .await
