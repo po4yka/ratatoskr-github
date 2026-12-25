@@ -34,6 +34,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::preview_answer::PreviewAnswer;
 use crate::readme_blobs;
 use crate::reads;
 use crate::repository_action_attempts::{ActionClaim, claim_action, complete_action};
@@ -124,7 +125,7 @@ async fn preview(
     State(state): State<RepositoryApiState>,
     headers: HeaderMap,
     payload: Result<Json<RepositoryPreviewRequest>, JsonRejection>,
-) -> Result<Json<RepositoryPreviewResponse>, ApiFault> {
+) -> Result<Json<PreviewAnswer>, ApiFault> {
     let user_id = authenticated_user(&headers)?;
     let Json(request) = payload.map_err(|_| ApiFault::InvalidRequest)?;
     let (owner, name) = repository_parts(&request.repository_url)?;
@@ -180,7 +181,7 @@ async fn preview(
     let star_account = account
         .filter(|account| account.may_star && credential.is_some())
         .map(|account| account.account_id);
-    map_preview(&fresh.body, star_account).map(Json)
+    map_preview(&fresh.body, star_account).map(|preview| Json(preview.into()))
 }
 
 async fn action(

@@ -1,5 +1,6 @@
 //! The routes that read the catalog of the user whom Edge names.
 
+mod example_support;
 mod read_support;
 
 use std::collections::BTreeSet;
@@ -54,7 +55,7 @@ async fn the_answers_equal_the_committed_examples() -> TestResult {
     ] {
         let (status, body) = fixture.get(USER, &path).await?;
         assert_eq!(status, 200, "{name}: {body}");
-        read_support::assert_example(name, &body)?;
+        example_support::assert_example("catalog-read", name, &body)?;
     }
     fixture.cleanup().await
 }
