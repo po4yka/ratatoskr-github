@@ -8,7 +8,8 @@ Account connect/reconnect, sync, repository add/mode/star/list/watch/policy comm
 
 The process binds a domain listener separately from operator health. It accepts
 only a valid Edge-injected `x-ratatoskr-user-id` UUID and is configured to a
-loopback address (default `127.0.0.1:8092`). It is not a public authentication
+loopback address (default `127.0.0.1:8092`). An action also needs the
+Edge-injected `x-ratatoskr-session-kind`, which names the caller in the audit. It is not a public authentication
 surface.
 
 | Method | Route | Effect |

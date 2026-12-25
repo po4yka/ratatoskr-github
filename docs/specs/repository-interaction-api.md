@@ -39,6 +39,18 @@ Errors use the shared error envelope:
 `POST /v1/gh/repositories/actions`
 
 - A request names the previewed target, the action (`metadata`, `track` or `star`), a reference to the confirmation evidence and an idempotency key. `star` also names the account.
+- The header `x-ratatoskr-session-kind`, which Edge sets, names the caller. The audit row of a star has the source that belongs to it:
+
+  | Session kind | Source |
+  |---|---|
+  | `telegram_mini_app`, also the session of the Telegram bot | `telegram` |
+  | `browser` | `web` |
+  | `device`, a phone or a browser extension | `device` |
+  | `service` | `service` |
+  | `api_token` | `api_token` |
+
+- An action without this header or with another kind gives 401 `github.request.unauthenticated`, before any provider or database work. The preview does not read the header.
+- The reference to the confirmation evidence is opaque. The service does not read the caller from it.
 - The provider is not contacted when the evidence is missing or the action is unknown.
 - `star` is also refused before provider contact for these accounts:
   - an account of another user or an unknown one. The answer says only that it is not authorized, and shows no detail of the account;
@@ -62,4 +74,4 @@ Errors use the shared error envelope:
 - The same key with another user, target, action or evidence reference gives 409. So does a key whose first request is still running.
 - When the last write of the stored result fails, the caller still gets the observed result.
 
-Tests: `services/catalog/tests/repository_api.rs`, `services/catalog/tests/repository_action_examples.rs`, `services/catalog/tests/live_repository_api.rs`. The last one starts the real listeners against a disposable PostgreSQL and a synthetic GitHub.
+Tests: `services/catalog/tests/repository_api.rs`, `services/catalog/tests/repository_action_examples.rs`, `services/catalog/tests/mutation_source.rs`, `services/catalog/tests/live_repository_api.rs`. The last one starts the real listeners against a disposable PostgreSQL and a synthetic GitHub.

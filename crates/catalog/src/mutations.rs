@@ -30,6 +30,12 @@ pub enum MutationSource {
     Telegram,
     /// The web client flow.
     Web,
+    /// A paired device: a phone or a browser extension.
+    Device,
+    /// Another service.
+    Service,
+    /// A personal API token.
+    ApiToken,
 }
 
 impl MutationSource {
@@ -39,6 +45,9 @@ impl MutationSource {
         match self {
             Self::Telegram => "telegram",
             Self::Web => "web",
+            Self::Device => "device",
+            Self::Service => "service",
+            Self::ApiToken => "api_token",
         }
     }
 }

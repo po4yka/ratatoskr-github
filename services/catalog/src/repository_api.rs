@@ -34,6 +34,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::caller::mutation_source;
 use crate::preview_answer::PreviewAnswer;
 use crate::readme_blobs;
 use crate::reads;
@@ -190,6 +191,7 @@ async fn action(
     payload: Result<Json<RepositoryActionRequest>, JsonRejection>,
 ) -> Result<Json<RepositoryActionResult>, ApiFault> {
     let user_id = authenticated_user(&headers)?;
+    let source = mutation_source(&headers)?;
     let Json(request) = payload.map_err(|_| ApiFault::InvalidRequest)?;
     validate_action_target(&request)?;
     let owner_ref = format!("user:{user_id}");
@@ -205,10 +207,10 @@ async fn action(
         if let Some(reason) = star_refusal(&state, user_id, &request).await? {
             refused_star_result(reason)
         } else {
-            execute_catalog_action(&state, user_id, &request).await?
+            execute_catalog_action(&state, user_id, source, &request).await?
         }
     } else {
-        execute_catalog_action(&state, user_id, &request).await?
+        execute_catalog_action(&state, user_id, source, &request).await?
     };
     // The in-flight response preserves observed component truth even when the
     // final replay write fails after a provider-confirmed mutation.
@@ -219,6 +221,7 @@ async fn action(
 async fn execute_catalog_action(
     state: &RepositoryApiState,
     user_id: Uuid,
+    source: MutationSource,
     request: &RepositoryActionRequest,
 ) -> Result<RepositoryActionResult, ApiFault> {
     let fetched = match fetch_action_metadata(state, user_id, request).await? {
@@ -282,8 +285,15 @@ async fn execute_catalog_action(
         Err(_) => return Ok(metadata_persistence_failure(request.mode)),
     };
     if request.mode == RepositoryActionCapability::Star {
-        return execute_star_action(state, user_id, request, provider_repository_id, metadata)
-            .await;
+        return execute_star_action(
+            state,
+            user_id,
+            source,
+            request,
+            provider_repository_id,
+            metadata,
+        )
+        .await;
     }
     let desired_backup = match request.mode {
         RepositoryActionCapability::Track => {
@@ -313,6 +323,7 @@ async fn execute_catalog_action(
 async fn execute_star_action(
     state: &RepositoryApiState,
     user_id: Uuid,
+    source: MutationSource,
     request: &RepositoryActionRequest,
     provider_repository_id: i64,
     metadata: RepositoryMetadataOutcome,
@@ -340,7 +351,7 @@ async fn execute_star_action(
     let context = MutationContext {
         account_id,
         principal: format!("user:{user_id}"),
-        source: MutationSource::Telegram,
+        source,
     };
     let outcome = execute_mutation(
         &state.database,
