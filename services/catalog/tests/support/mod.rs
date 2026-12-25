@@ -59,7 +59,7 @@ pub(crate) fn http_json(
     send_request(
         address,
         &format!(
-            "POST {route} HTTP/1.1\r\nHost: localhost\r\nx-ratatoskr-user-id: {user_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {route} HTTP/1.1\r\nHost: localhost\r\nx-ratatoskr-user-id: {user_id}\r\nx-ratatoskr-session-kind: telegram_mini_app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ),
     )

@@ -17,6 +17,7 @@ use ratatoskr_github_catalog::{Database, PersistenceError, messaging};
 use ratatoskr_service_runtime::{ComponentState, Readiness};
 
 pub mod bus;
+mod caller;
 mod consumers;
 pub mod observer;
 mod preview_answer;

@@ -6,7 +6,7 @@ The service uses the star write through the [repository API](repository-interact
 
 ## Authorization
 
-- A write names the acting account, the principal, the calling source (`telegram` or `web`) and an idempotency key. The repository API always records `telegram` as the source.
+- A write names the acting account, the principal, the calling source (`telegram`, `web`, `device`, `service` or `api_token`) and an idempotency key. The repository API takes the source from the [session that Edge names](repository-interaction-api.md#actions).
 - Star and unstar need the classic scope `repo` or `public_repo`, or the permission `starring:write` as granted or unverified. List writes need the classic scope `user`. [Account credentials](account-credential-reconnect.md#permissions) says how the permissions are found.
 - When GitHub refuses a star or an unstar because the token lacks the permission, that write is `failed`, and an unverified `starring:write` becomes missing. Later attempts are refused as `missing_scope`.
 - A write for an account that is not connected (`account_not_connected`) or lacks the scope (`missing_scope`) is refused before provider contact, and an audit row records the refusal.

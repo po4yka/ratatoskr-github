@@ -365,6 +365,21 @@ async fn assert_mutation_audit_constraints(
         audit_row("star", "pending_review").await.is_err(),
         "audit rows name a known outcome"
     );
+    for source in ["telegram", "web", "device", "service", "api_token"] {
+        sqlx::query(
+            "insert into github_catalog.mutation_audit
+                 (audit_id, idempotency_key, account_id, repository_id,
+                  operation_kind, principal, source, outcome)
+             values ($1, $2, $3, $4, 'star', 'user:7', $5, 'applied')",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(format!("source:{source}"))
+        .bind(account_id)
+        .bind(repository_id)
+        .bind(source)
+        .execute(database.database.pool())
+        .await?;
+    }
     let bad_source = sqlx::query(
         "insert into github_catalog.mutation_audit
              (audit_id, idempotency_key, account_id, repository_id,

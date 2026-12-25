@@ -25,6 +25,8 @@ pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const FIRST_USER: &str = "018f0000-0000-7000-8000-000000000a01";
 pub const SECOND_USER: &str = "018f0000-0000-7000-8000-000000000a02";
+/// The kind of the session that Platform opens for the Telegram bot.
+pub const TELEGRAM_SESSION: &str = "telegram_mini_app";
 pub const README_TEXT: &str = "# Tracked repository\n\nBytes Knowledge reads back.\n";
 
 pub struct Harness {
@@ -119,12 +121,27 @@ impl Harness {
         route: &str,
         body: &serde_json::Value,
     ) -> Result<(u16, serde_json::Value), Box<dyn std::error::Error>> {
-        let request = axum::http::Request::builder()
+        self.post_as(user, Some(TELEGRAM_SESSION), route, body)
+            .await
+    }
+
+    /// Like [`Self::post`], with the kind of session that Edge names, or without that header.
+    pub async fn post_as(
+        &self,
+        user: &str,
+        session_kind: Option<&str>,
+        route: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, serde_json::Value), Box<dyn std::error::Error>> {
+        let mut request = axum::http::Request::builder()
             .method("POST")
             .uri(route)
             .header("content-type", "application/json")
-            .header("x-ratatoskr-user-id", user)
-            .body(axum::body::Body::from(body.to_string()))?;
+            .header("x-ratatoskr-user-id", user);
+        if let Some(kind) = session_kind {
+            request = request.header("x-ratatoskr-session-kind", kind);
+        }
+        let request = request.body(axum::body::Body::from(body.to_string()))?;
         let response = self.router.clone().oneshot(request).await?;
         let status = response.status().as_u16();
         let bytes = response.into_body().collect().await?.to_bytes();

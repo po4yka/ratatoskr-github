@@ -535,7 +535,8 @@ create table if not exists github_catalog.mutation_audit (
         'list_member_remove',
         'mode_set'
     )),
-    constraint mutation_audit_source_check check (source in ('telegram', 'web')),
+    constraint mutation_audit_source_check
+        check (source in ('telegram', 'web', 'device', 'service', 'api_token')),
     constraint mutation_audit_outcome_check
         check (outcome in ('applied', 'already_applied', 'rejected', 'failed')),
     constraint mutation_audit_detail_is_object check (jsonb_typeof(detail) = 'object')
