@@ -62,11 +62,18 @@ Tests: `crates/catalog/tests/schema.rs`.
 ## Deployment files
 
 - `deploy/systemd/ratatoskr-github.service` runs the binary as the user `ratatoskr-github`, restarts it always, and is part of `ratatoskr.target`. It reads `/etc/ratatoskr/github.conf` and runs `check-config` before each start. It can write no file except its log, and its stop timeout is longer than the default shutdown limit.
+- `deploy/sysusers.d/ratatoskr-github.conf` declares that user and its group, without a home and a shell.
 - The operator example `deploy/systemd/github.conf.example` uses `postgres://ratatoskr_github:CHANGE-ME@127.0.0.1:5432/ratatoskr`.
 - `deploy/postgres/role.sql` creates the role `ratatoskr_github` and grants it `connect, create` on the database `ratatoskr`.
 - `deploy/nats/identity.conf` is the NATS identity of the service. It allows subscription to `_INBOX_github.>` and nothing else; see [github-bus-and-capabilities](github-bus-and-capabilities.md).
 
 Tests: `services/catalog/tests/deployment_profile.rs`, `services/catalog/tests/authorized_bus.rs`.
+
+## Release artifact
+
+- The `Dockerfile` builds the binary on Debian 12 (glibc 2.36). Its stage `export` holds exactly `ratatoskr-github-catalog`, the one program that the unit starts.
+- The CI job `artifact` builds it natively on `aarch64` for each pull request and each push, and fails when `export` holds another set of files. It then starts the binary against a PostgreSQL prepared with `deploy/postgres/role.sql`: `check-config`, `/ready`, the schema, SIGTERM and exit code 0. That run has no bus and no way to reach GitHub.
+- On a push to `main`, the job `release-artifact` runs after `gate` and `artifact` passed. It calls the one reusable workflow of `ratatoskr-workspace`, which publishes `ghcr.io/po4yka/ratatoskr-github:sha-<commit>`. The [release-artifacts](https://github.com/po4yka/ratatoskr-workspace/blob/main/docs/specs/release-artifacts.md) spec says what the artifact holds and how to verify it.
 
 ## The gate
 
