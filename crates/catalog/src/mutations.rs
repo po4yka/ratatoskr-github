@@ -641,7 +641,8 @@ async fn persist_confirmed_star<G: MutationApi>(
 
 /// Converges the star projection and mode governance for one direction.
 /// Starring promotes only unclassified entries to auto; unstarring releases
-/// auto back to unclassified when no other account stars the repository. Explicit modes are never overridden.
+/// auto back to unclassified when no other account stars the repository.
+/// Explicit modes are never overridden.
 async fn apply_star_projection(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
