@@ -19,6 +19,7 @@ use ratatoskr_service_runtime::{ComponentState, Readiness};
 pub mod bus;
 mod consumers;
 pub mod observer;
+mod preview_answer;
 mod readme_blobs;
 mod reads;
 mod repository_action_attempts;

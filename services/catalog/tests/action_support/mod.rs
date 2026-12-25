@@ -109,9 +109,19 @@ impl Harness {
         user: &str,
         body: &serde_json::Value,
     ) -> Result<(u16, serde_json::Value), Box<dyn std::error::Error>> {
+        self.post(user, "/v1/gh/repositories/actions", body).await
+    }
+
+    /// Posts `body` to `route` as `user` and returns the status and the JSON answer.
+    pub async fn post(
+        &self,
+        user: &str,
+        route: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, serde_json::Value), Box<dyn std::error::Error>> {
         let request = axum::http::Request::builder()
             .method("POST")
-            .uri("/v1/gh/repositories/actions")
+            .uri(route)
             .header("content-type", "application/json")
             .header("x-ratatoskr-user-id", user)
             .body(axum::body::Body::from(body.to_string()))?;

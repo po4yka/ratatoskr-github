@@ -1,7 +1,5 @@
 //! A catalog with fixed ids and times behind the real router.
 
-use std::path::PathBuf;
-
 use axum::body::Body;
 use axum::http::{Request, header};
 use http_body_util::BodyExt as _;
@@ -359,25 +357,4 @@ impl Fixture {
         )
         .await
     }
-}
-
-/// Compares an answer with its committed example. `UPDATE_EXAMPLES=1` writes the file instead.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the switch belongs to the test run and is not process configuration"
-)]
-pub(crate) fn assert_example(name: &str, body: &Value) -> TestResult {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/examples/catalog-read")
-        .join(format!("{name}.json"));
-    let rendered = format!("{}\n", serde_json::to_string_pretty(body)?);
-    if std::env::var("UPDATE_EXAMPLES").is_ok() {
-        std::fs::write(&path, &rendered)?;
-    }
-    assert_eq!(
-        std::fs::read_to_string(&path)?,
-        rendered,
-        "{name}: run the test with UPDATE_EXAMPLES=1 and review the change"
-    );
-    Ok(())
 }
