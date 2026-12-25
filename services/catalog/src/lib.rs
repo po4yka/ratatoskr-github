@@ -26,7 +26,9 @@ mod readme_blobs;
 mod reads;
 mod repository_action_attempts;
 mod repository_api;
+mod star_actions;
 pub mod sync_worker;
+mod undo_actions;
 
 pub use repository_api::{RepositoryApiState, domain_router};
 

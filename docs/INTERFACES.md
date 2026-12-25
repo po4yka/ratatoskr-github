@@ -16,7 +16,7 @@ surface.
 |---|---|---|
 | `GET` | `/v1/capabilities` | Advertises repository preview and the three action modes. |
 | `POST` | `/v1/gh/repositories/preview` | Reads live name, description, stargazer count, language, stable target, and available actions. Performs no Catalog write. |
-| `POST` | `/v1/gh/repositories/actions` | Applies one explicitly confirmed `metadata`, `track`, or `star` action. |
+| `POST` | `/v1/gh/repositories/actions` | Applies one `metadata`, `track`, `star`, `untrack` or `unstar` action. All but `untrack` need an explicit confirmation. |
 | `GET` | `/v1/gh/repositories`, `/v1/gh/repositories/{id}`, `/v1/gh/lists`, `/v1/gh/account` | Shows the catalog of the user. [specs/catalog-read-api.md](specs/catalog-read-api.md) has the fields, the filters and the pages. |
 
 Preview accepts only `https://github.com/<owner>/<repository>` with no query,

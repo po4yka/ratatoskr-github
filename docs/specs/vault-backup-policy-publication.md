@@ -18,7 +18,7 @@ Tests: `crates/catalog/tests/backup_policy.rs`, `crates/catalog/tests/backup_pol
 ## When it is published
 
 - Each of these marks the policy as changed, in the transaction that makes the change:
-  - a track action, a mode request, and a confirmed new star or unstar;
+  - a track or an untrack action, a mode request, and a confirmed new star or unstar;
   - the end of a full star snapshot and of a star list snapshot, and each star that an incremental scan stores;
   - a list filing or a list removal, and a watch that is registered, enabled or paused;
   - a new `owner/name` of a repository, or its loss to another repository;

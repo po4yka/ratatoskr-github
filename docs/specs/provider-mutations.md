@@ -2,7 +2,7 @@
 
 Confirmed writes to GitHub: star, unstar, and adding a repository to a star list or removing it from one. The user sees one truthful result per write.
 
-The service uses the star write through the [repository API](repository-interaction-api.md). Unstar, list writes and batches are library functions without a route yet.
+The service uses the star and the unstar through the [repository API](repository-interaction-api.md). List writes and batches are library functions without a route yet.
 
 ## Authorization
 

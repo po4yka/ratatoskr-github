@@ -216,6 +216,13 @@ async fn mount_star_mutation(provider: &MockServer) {
                 "rateLimit": { "remaining": 4997, "resetAt": "2026-08-27T11:00:00Z" }
             }),
         ),
+        (
+            "removeStar",
+            serde_json::json!({
+                "data": { "removeStar": { "starrable": { "viewerHasStarred": false } } },
+                "rateLimit": { "remaining": 4996, "resetAt": "2026-08-27T11:00:00Z" }
+            }),
+        ),
     ] {
         Mock::given(method("POST"))
             .and(path("/graphql"))
@@ -227,12 +234,26 @@ async fn mount_star_mutation(provider: &MockServer) {
 }
 
 pub fn star_request(idempotency_key: &str) -> serde_json::Value {
-    let mut request = action_request("star", idempotency_key);
+    account_request("star", idempotency_key)
+}
+
+/// A `star` or an `unstar`, which name the account.
+pub fn account_request(mode: &str, idempotency_key: &str) -> serde_json::Value {
+    let mut request = action_request(mode, idempotency_key);
     if let Some(object) = request.as_object_mut() {
         object.insert(
             "account_ref".to_owned(),
             serde_json::json!(format!("github-account:{ACCOUNT_ID}")),
         );
+    }
+    request
+}
+
+/// An `untrack`, which has no confirmation.
+pub fn untrack_request(idempotency_key: &str) -> serde_json::Value {
+    let mut request = action_request("untrack", idempotency_key);
+    if let Some(object) = request.as_object_mut() {
+        object.remove("confirmation_evidence_ref");
     }
     request
 }

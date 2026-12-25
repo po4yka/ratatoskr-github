@@ -565,7 +565,8 @@ create table if not exists github_catalog.repository_action_attempts (
     repository_full_name         text not null,
     canonical_url                text not null,
     account_ref                  text,
-    confirmation_evidence_ref    text not null,
+    -- Null for `untrack` only, which changes nothing outside Ratatoskr.
+    confirmation_evidence_ref    text,
     status                       text not null default 'in_progress',
     result                       jsonb,
     -- Which run holds the key, and since when. A claim that a dead process left can be taken by a
@@ -579,7 +580,9 @@ create table if not exists github_catalog.repository_action_attempts (
     constraint repository_action_attempts_owner_check
         check (owner_ref ~ '^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
     constraint repository_action_attempts_mode_check
-        check (mode in ('metadata', 'track', 'star')),
+        check (mode in ('metadata', 'track', 'star', 'untrack', 'unstar')),
+    constraint repository_action_attempts_confirmation_check
+        check ((mode = 'untrack') = (confirmation_evidence_ref is null)),
     constraint repository_action_attempts_numeric_id_check
         check (github_repository_numeric_id > 0),
     constraint repository_action_attempts_fingerprint_check

@@ -13,6 +13,7 @@ How a user's wish to follow a repository becomes one analysis request per change
 ## Origination
 
 - The confirmed action `track` registers an unevaluated watch for the acting user. `metadata` and `star` do not.
+- The action `untrack` disables the watch of the acting user. The checkpoint stays, so a later `track` queues a request only when the repository changed since.
 - A replay of the action adds nothing. A second user who tracks the same repository gets a request of their own.
 - `track` on a repository without stored metadata still queues the request after the first observation.
 

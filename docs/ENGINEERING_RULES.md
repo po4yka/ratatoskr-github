@@ -65,7 +65,8 @@ you change. The numbered invariants in `AGENTS.md` apply everywhere and are not 
 
 ## Modes and external writes
 
-- `star` may also request a backup. `track` never stars.
+- `star` may also request a backup. `track` never stars. `untrack` changes nothing at GitHub, and `unstar`
+  does not end a watch.
 - The provider mutation, the catalog upsert, the list filing, the backup policy update and the
   analysis request are independent steps. The result reports each one, for example: star succeeded,
   list filing failed, backup request accepted, analysis queued.

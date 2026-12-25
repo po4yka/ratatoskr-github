@@ -4,7 +4,8 @@ mod action_support;
 mod example_support;
 
 use action_support::{
-    ACCOUNT_ID, FIRST_USER, Harness, SECOND_USER, TestResult, action_request, star_request,
+    ACCOUNT_ID, FIRST_USER, Harness, SECOND_USER, TestResult, account_request, action_request,
+    star_request, untrack_request,
 };
 use ratatoskr_github_contracts::{RepositoryActionResult, RepositoryPreviewResponse};
 use serde_json::{Value, json};
@@ -113,6 +114,25 @@ async fn the_actions_show_every_state_of_a_step() -> TestResult {
         .execute(harness.database.database.pool())
         .await?;
     action_example(&harness, "star-refused", &star_request(&key(5))).await?;
+    harness.database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_undo_actions_show_what_still_holds_the_repository() -> TestResult {
+    let harness = Harness::start_with_account(None).await?;
+    for request in [star_request(&key(10)), action_request("track", &key(11))] {
+        let (status, answer) = harness.act(FIRST_USER, &request).await?;
+        assert_eq!(status, 200, "{answer}");
+    }
+    action_example(&harness, "untrack-still-held", &untrack_request(&key(12))).await?;
+    action_example(&harness, "unstar", &account_request("unstar", &key(13))).await?;
+
+    let (status, answer) = harness
+        .act(FIRST_USER, &action_request("track", &key(14)))
+        .await?;
+    assert_eq!(status, 200, "{answer}");
+    action_example(&harness, "untrack", &untrack_request(&key(15))).await?;
     harness.database.cleanup().await?;
     Ok(())
 }

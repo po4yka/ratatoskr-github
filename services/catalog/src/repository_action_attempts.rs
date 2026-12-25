@@ -66,7 +66,12 @@ pub(crate) async fn claim_action(
             .as_ref()
             .map(ratatoskr_github_contracts::GitHubAccountRef::as_str),
     )
-    .bind(request.confirmation_evidence_ref.as_str())
+    .bind(
+        request
+            .confirmation_evidence_ref
+            .as_ref()
+            .map(ratatoskr_github_contracts::ConfirmationEvidenceRef::as_str),
+    )
     .bind(claim_id)
     .execute(database.pool())
     .await?
@@ -156,6 +161,8 @@ fn action_mode(request: &RepositoryActionRequest) -> &'static str {
         RepositoryActionCapability::Metadata => "metadata",
         RepositoryActionCapability::Track => "track",
         RepositoryActionCapability::Star => "star",
+        RepositoryActionCapability::Untrack => "untrack",
+        RepositoryActionCapability::Unstar => "unstar",
         _ => "unsupported",
     }
 }

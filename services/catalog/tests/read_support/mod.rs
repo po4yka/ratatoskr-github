@@ -343,6 +343,14 @@ impl Fixture {
             self.star(1, number, starred_at).await?;
         }
         self.track(USER, 1).await?;
+        // Tracked without a star, so a client offers to star it and to stop tracking it.
+        self.repository(4).await?;
+        self.track(USER, 4).await?;
+        self.execute(sqlx::query(
+            "update github_catalog.user_repositories set added_at = '2026-05-03T07:00:00Z'
+             where repository_id = '018f0000-0000-7000-8000-000000000004'",
+        ))
+        .await?;
         self.member(reading, 1).await?;
         self.analysis(USER, 1, 'a', "2026-07-01T09:00:01Z", "completed")
             .await?;
