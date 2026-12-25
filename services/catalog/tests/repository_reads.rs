@@ -270,6 +270,11 @@ async fn the_account_says_what_the_last_syncs_left_out() -> TestResult {
         fresh["syncs"],
         json!({ "full": null, "incremental": null, "star_lists": null })
     );
+    assert_eq!(
+        fresh["account_ref"],
+        json!(format!("github-account:{}", uuid(1001))),
+        "the value that an action takes as `account_ref`"
+    );
 
     fixture.run(1, "full", "2026-01-01T00:00:00Z", None).await?;
     fixture
@@ -298,6 +303,11 @@ async fn the_account_says_what_the_last_syncs_left_out() -> TestResult {
 
     let (_, account) = fixture.get(USER, "/v1/gh/account").await?;
     assert_eq!(account["status"], "reauthorization_required");
+    assert_eq!(
+        account.get("account_ref"),
+        Some(&Value::Null),
+        "no action can use an account that is not connected"
+    );
     assert_eq!(
         account["syncs"],
         json!({

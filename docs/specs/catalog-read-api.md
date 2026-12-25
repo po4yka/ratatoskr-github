@@ -47,6 +47,7 @@ A list has its id, its name, the number of its repositories and `first_observed_
 
 ## Account
 
+- `account_ref` is the value that a star action takes as `account_ref`, `github-account:<uuid>`. It is `null` unless `status` is `connected`.
 - `status` is `connected` or `reauthorization_required`. The schema also knows `revoked`, which no code writes today.
 - `missing_permissions` and `unverified_permissions` are described in [account-credential-reconnect](account-credential-reconnect.md).
 - `syncs` has `full`, `incremental` and `star_lists`. Each is `null` until a run ended. A run that is still going, or paused by the rate limit, is not shown.
