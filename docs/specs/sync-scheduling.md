@@ -84,6 +84,6 @@ Platform refuses a registration when it has no active user with that id, and it 
 
 ### Why five minutes
 
-A pass costs one REST request when fewer than 100 stars are new. The GitHub lists are read 100 at a time until a page is empty, so an account without a list costs one GraphQL request, and an account with 1 to 100 lists costs two. That is 12 REST requests and at most 24 GraphQL requests an hour. GitHub allows 5000 REST requests and 5000 GraphQL points an hour for a personal access token. A pass that needs a full snapshot reads one page for each 100 stars, and an empty page at the end. The rate budget pauses a command before the limit is exhausted.
+A pass costs one REST request when fewer than 100 stars are new. The GitHub lists are read 100 at a time, so an account with at most 100 lists costs one GraphQL request. That is 12 requests of each kind an hour. GitHub allows 5000 REST requests and 5000 GraphQL points an hour for a personal access token. A pass that needs a full snapshot reads one page for each 100 stars, and an empty page at the end. The rate budget pauses a command before the limit is exhausted.
 
 Tests: `crates/catalog/tests/sync_schedules.rs`, `services/catalog/tests/authorized_bus.rs`, `services/catalog/tests/operator_commands.rs`.

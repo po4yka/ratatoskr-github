@@ -172,7 +172,9 @@ pub struct UserListNode {
 pub struct UserListsPage {
     /// The lists of this page; an empty page terminates enumeration.
     pub lists: Vec<UserListNode>,
-    /// The continuation token for the next page, when one exists.
+    /// False on the last page, which can still carry a cursor.
+    pub has_next_page: bool,
+    /// The cursor of the end of this page, when the provider sends one.
     pub next_cursor: Option<String>,
 }
 
@@ -387,7 +389,6 @@ struct UserListsConnection {
 #[derive(Debug, Deserialize)]
 struct ConnectionPageInfo {
     #[serde(rename = "hasNextPage")]
-    #[allow(dead_code)]
     has_next_page: bool,
     #[serde(rename = "endCursor")]
     end_cursor: Option<String>,
@@ -729,6 +730,7 @@ impl GithubApi for ReqwestGithubApi {
         Ok(UserListsReply {
             page: UserListsPage {
                 lists,
+                has_next_page: envelope.data.viewer.lists.page_info.has_next_page,
                 next_cursor: envelope.data.viewer.lists.page_info.end_cursor,
             },
             rate_limit,
