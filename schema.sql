@@ -568,6 +568,10 @@ create table if not exists github_catalog.repository_action_attempts (
     confirmation_evidence_ref    text not null,
     status                       text not null default 'in_progress',
     result                       jsonb,
+    -- Which run holds the key, and since when. A claim that a dead process left can be taken by a
+    -- repeat of the same request after its time, and the former run can no longer end it.
+    claim_id                     uuid not null default gen_random_uuid(),
+    claimed_at                   timestamptz not null default now(),
     created_at                   timestamptz not null default now(),
     completed_at                 timestamptz,
     primary key (owner_ref, idempotency_key),

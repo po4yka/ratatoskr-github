@@ -18,6 +18,7 @@ Errors use the shared error envelope:
 | `github.request.invalid` | 400 | no |
 | `github.repository.not_found` | 404 | no |
 | `github.action.idempotency_conflict` | 409 | no |
+| `github.action.in_progress` | 503 | yes |
 | `github.provider.rate_limited` | 429 | yes |
 | `github.provider.unavailable` | 503 | yes |
 | `github.catalog.unavailable` | 503 | yes |
@@ -71,7 +72,12 @@ Errors use the shared error envelope:
 ## Replay
 
 - The result is stored per user and idempotency key. The same request again returns the stored result and does not repeat a confirmed star.
-- The same key with another user, target, action or evidence reference gives 409. So does a key whose first request is still running.
+- The same key with another user, target, action or evidence reference gives 409 `github.action.idempotency_conflict`, whether the first request has ended or not.
+- The same request while the first one still runs gives 503 `github.action.in_progress`. The caller tries again later with the same key and then gets the stored result.
+- An action goes on when its caller leaves, and stores its result. A stop of the process waits for it within the [shutdown limit](service-foundation.md#operator-routes).
+- An action that ends with an error of the table above stores nothing and gives the key back. A repeat runs it again.
+- A process that dies, or a last write that fails, leaves the key claimed without a result. A repeat of the same request can take the claim 10 minutes after it was made. That is more than the four requests to GitHub can take with the longest timeout that the configuration allows. The former run can then no longer store a result.
+- To run an action again is safe. The names, the metadata, the watch, the analysis request and the tracked mode are written once for the same state. A star whose audit row exists is not sent again; without the row GitHub gets it again, which changes nothing there while the repository is still starred.
 - When the last write of the stored result fails, the caller still gets the observed result.
 
-Tests: `services/catalog/tests/repository_api.rs`, `services/catalog/tests/repository_action_examples.rs`, `services/catalog/tests/mutation_source.rs`, `services/catalog/tests/live_repository_api.rs`. The last one starts the real listeners against a disposable PostgreSQL and a synthetic GitHub.
+Tests: `services/catalog/tests/repository_api.rs`, `services/catalog/tests/repository_action_examples.rs`, `services/catalog/tests/mutation_source.rs`, `services/catalog/tests/action_claims.rs`, `services/catalog/tests/live_repository_api.rs`. The last one starts the real listeners against a disposable PostgreSQL and a synthetic GitHub.
