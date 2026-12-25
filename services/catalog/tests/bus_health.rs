@@ -14,6 +14,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 mod bus_support;
+mod reserved_port;
 use bus_support::authorized_broker::{AuthorizedBroker, BrokerOptions};
 use bus_support::{
     APPLY_SUBJECT, GITHUB_DURABLES, REQUESTED_SUBJECT, Running, TestResult, eventually, provision,

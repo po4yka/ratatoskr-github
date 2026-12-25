@@ -1,18 +1,15 @@
 //! Repository domain API behavior through the real service process.
 
-use std::net::TcpListener;
-use std::process::Stdio;
-
 use secrecy::SecretString;
 use uuid::Uuid;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod reserved_port;
+mod service_process;
 mod support;
 
-use support::{
-    KEY_HEX, configured_command, http_json, stop_process, test_database_url, wait_ready,
-};
+use support::{KEY_HEX, http_json, start_service, stop_service, test_database_url};
 
 const USER_ID: &str = "018f0000-0000-7000-8000-000000000611";
 const ACCOUNT_ID: &str = "018f0000-0000-7000-8000-000000000612";
@@ -47,17 +44,8 @@ async fn preview_returns_bounded_metadata_without_catalog_writes()
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
 
     let response = http_json(
         api_address,
@@ -67,7 +55,7 @@ async fn preview_returns_bounded_metadata_without_catalog_writes()
             "repository_url": "https://github.com/owner/repository"
         }),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let response = response?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     let write_count: i64 = sqlx::query_scalar(
@@ -124,17 +112,8 @@ async fn preview_refuses_foreign_private_and_subresource_urls_before_disclosure(
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
 
     let mut invalid_responses = Vec::new();
     for repository_url in [
@@ -159,7 +138,7 @@ async fn preview_refuses_foreign_private_and_subresource_urls_before_disclosure(
             "repository_url": "https://github.com/owner/repository"
         }),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let foreign = foreign?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;
@@ -191,17 +170,8 @@ async fn action_refuses_missing_confirmation_foreign_account_and_unsupported_mod
         .await?;
     let database_url = test_database_url(&database_name)?;
     let provider = MockServer::start().await;
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
 
     let valid_star = serde_json::json!({
         "mode": "star",
@@ -240,7 +210,7 @@ async fn action_refuses_missing_confirmation_foreign_account_and_unsupported_mod
         USER_ID,
         &valid_star,
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let foreign = foreign?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;
@@ -296,17 +266,8 @@ async fn metadata_and_track_never_call_provider_star() -> Result<(), Box<dyn std
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
 
     let metadata = http_json(
         api_address,
@@ -323,7 +284,7 @@ async fn metadata_and_track_never_call_provider_star() -> Result<(), Box<dyn std
         USER_ID,
         &action_request("track", "track-action.018f0000-0000-7000-8000-000000000616"),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let track = track?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     let mode: Option<String> = sqlx::query_scalar(
@@ -462,24 +423,15 @@ async fn provider_star_success_survives_later_persistence_failure_without_unstar
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
     let response = http_json(
         api_address,
         "/v1/gh/repositories/actions",
         USER_ID,
         &star_action_request("star-partial.018f0000-0000-7000-8000-000000000617"),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let response = response?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;
@@ -581,24 +533,15 @@ async fn provider_refusal_skips_dependent_policy_without_fabricated_success()
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
     let response = http_json(
         api_address,
         "/v1/gh/repositories/actions",
         USER_ID,
         &star_action_request("star-refused.018f0000-0000-7000-8000-000000000618"),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let response = response?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     let dirty_generation: i64 = sqlx::query_scalar(
@@ -699,17 +642,8 @@ async fn exact_action_replay_returns_recorded_truth_and_conflicting_reuse_is_ref
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
     let idempotency_key = "star-replay.018f0000-0000-7000-8000-000000000619";
     let request = star_action_request(idempotency_key);
     let first = http_json(
@@ -733,7 +667,7 @@ async fn exact_action_replay_returns_recorded_truth_and_conflicting_reuse_is_ref
         USER_ID,
         &conflict,
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let conflict = conflict?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;

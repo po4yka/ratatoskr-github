@@ -77,7 +77,9 @@ docker compose up -d --wait
 
 Tests use `GITHUB_CATALOG_TEST_DATABASE_URL`, which defaults to the development database `postgres://github:github@127.0.0.1:5435/github`; CI provisions its own service container.
 
-The bus tests need a JetStream broker: `GITHUB_TEST_NATS_URL` defaults to `nats://127.0.0.1:4225`, which the compose stack publishes. The authorization test also starts its own `nats-server` from `deploy/nats/identity.conf`, so a `nats-server` binary must be on `PATH`; it picks a free port from 57710 to 57719. A missing broker or binary fails those tests rather than skipping them. CI installs a pinned, checksummed `nats-server` and starts a broker on 4225.
+The bus tests need a JetStream broker: `GITHUB_TEST_NATS_URL` defaults to `nats://127.0.0.1:4225`, which the compose stack publishes. The authorization test also starts its own `nats-server` from `deploy/nats/identity.conf`, so a `nats-server` binary must be on `PATH`; it takes a port as described below. A missing broker or binary fails those tests rather than skipping them. CI installs a pinned, checksummed `nats-server` and starts a broker on 4225.
+
+A test that starts a server reserves its port with `services/catalog/tests/reserved_port`: a port from 21000 to 28999, below the range that the kernel gives out by itself, and a file lock that keeps it from every other test process until the server ended. Do not pick a port by binding port 0 and closing the listener, because another program can take it before the server does.
 
 ## Code size limits
 

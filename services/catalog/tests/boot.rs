@@ -2,8 +2,12 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+mod reserved_port;
+mod service_process;
+use reserved_port::reserve_address;
+use service_process::{ServiceProcess, service_command};
 
 #[tokio::test]
 async fn configured_process_serves_distinct_operator_and_domain_listeners_and_stops_on_sigterm()
@@ -13,55 +17,59 @@ async fn configured_process_serves_distinct_operator_and_domain_listeners_and_st
         .fetch_one(database.database.pool())
         .await?;
     let database_url = test_database_url(&database_name)?;
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-
-    let check = configured_command(admin_address, api_address, &database_url)
+    let (admin, api) = (reserve_address()?, reserve_address()?);
+    let check = service_command(&admin, &api, &database_url)
         .arg("check-config")
         .status()?;
     assert!(check.success());
-    drop(reserved_admin);
-    drop(reserved_api);
 
-    let mut child = configured_command(admin_address, api_address, &database_url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let result = exercise_process(&mut child, admin_address, api_address);
-    stop_process(&mut child)?;
+    let command = service_command(&admin, &api, &database_url);
+    let mut service = ServiceProcess::start(command, admin, api)?;
+    let result = exercise_process(&mut service);
+    let stopped = service.stop(Duration::from_secs(2));
 
     database.cleanup().await?;
-    result
+    result?;
+    stopped
 }
 
-fn configured_command(
-    admin_address: SocketAddr,
-    api_address: SocketAddr,
-    database_url: &str,
-) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"));
-    command
-        .env(
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            admin_address.to_string(),
-        )
-        .env("RATATOSKR__API__LISTEN_ADDRESS", api_address.to_string())
-        .env("RATATOSKR__STORAGE__DATABASE_URL", database_url);
-    command
+/// The error of a test names the reason that the process wrote before it ended.
+#[tokio::test]
+async fn a_process_that_cannot_listen_reports_the_reason() -> Result<(), Box<dyn std::error::Error>>
+{
+    let database = ratatoskr_github_catalog::test_support::TestDatabase::create().await?;
+    let database_name: String = sqlx::query_scalar("select current_database()")
+        .fetch_one(database.database.pool())
+        .await?;
+    let (admin, api) = (reserve_address()?, reserve_address()?);
+    let _occupied = TcpListener::bind(admin.address)?;
+    let command = service_command(&admin, &api, &test_database_url(&database_name)?);
+    let mut service = ServiceProcess::start(command, admin, api)?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let error = loop {
+        if let Err(error) = service.check_running() {
+            break error.to_string();
+        }
+        if Instant::now() >= deadline {
+            return Err("the process runs without its listener".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert!(
+        error.contains("exit status: 1") && error.contains("listener could not be bound"),
+        "{error}"
+    );
+    database.cleanup().await?;
+    Ok(())
 }
 
-fn exercise_process(
-    child: &mut Child,
-    admin_address: SocketAddr,
-    api_address: SocketAddr,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn exercise_process(service: &mut ServiceProcess) -> Result<(), Box<dyn std::error::Error>> {
+    let (admin_address, api_address) = (service.admin, service.api);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Err(format!("process exited before readiness: {status}").into());
-        }
+        service.check_running()?;
         if http_status(admin_address, "/ready").is_ok_and(|status| status == 200) {
             break;
         }
@@ -98,27 +106,6 @@ fn http_status(address: SocketAddr, path: &str) -> Result<u16, Box<dyn std::erro
         .ok_or("missing HTTP status")?
         .parse()?;
     Ok(status)
-}
-
-fn stop_process(child: &mut Child) -> Result<(), Box<dyn std::error::Error>> {
-    if child.try_wait()?.is_some() {
-        return Ok(());
-    }
-    let signal = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()?;
-    if !signal.success() {
-        return Err("could not signal process".into());
-    }
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill()?;
-            return Err("process did not stop within the shutdown bound".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
 }
 
 #[expect(

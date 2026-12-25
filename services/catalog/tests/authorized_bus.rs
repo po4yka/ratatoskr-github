@@ -18,6 +18,7 @@ use ratatoskr_identifiers::{EntityRef, Extensions};
 use uuid::Uuid;
 
 mod bus_support;
+mod reserved_port;
 use bus_support::authorized_broker::AuthorizedBroker;
 use bus_support::{
     ACKNOWLEDGED_SUBJECT, APPLY_SUBJECT, COMPLETED_SUBJECT, EVENTS_STREAM, GITHUB_DURABLES,

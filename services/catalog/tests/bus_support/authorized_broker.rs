@@ -12,14 +12,14 @@
     reason = "each test binary compiles this shared module and uses a different subset"
 )]
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use ratatoskr_github_catalog_service::bus::BusSettings;
 use uuid::Uuid;
+
+use crate::reserved_port::{ReservedAddress, reserve_address};
 
 const FRAGMENT: &str = "deploy/nats/identity.conf";
 const PLACEHOLDER_PREFIX: &str = "UREPLACE_ME_WITH_THE_PUBLIC_NKEY_OF_RATATOSKR_GITHUB_";
@@ -28,6 +28,7 @@ const PLACEHOLDER_PREFIX: &str = "UREPLACE_ME_WITH_THE_PUBLIC_NKEY_OF_RATATOSKR_
 pub struct AuthorizedBroker {
     child: Child,
     port: u16,
+    _reserved: ReservedAddress,
     pub admin_seed: PathBuf,
     pub github_seed: PathBuf,
     _directory: tempdir::Directory,
@@ -73,19 +74,6 @@ impl Drop for AuthorizedBroker {
         let _killed = self.child.kill();
         let _reaped = self.child.wait();
     }
-}
-
-/// Held from picking a port until the broker listens on it. Tests in one binary run in parallel,
-/// and a port is only taken once its server is listening, so without this two brokers pick the
-/// same port, the second `nats-server` exits on the bind error, and its test connects to the
-/// first test's broker with the wrong identity (an authorization violation).
-static START: Mutex<()> = Mutex::new(());
-
-/// A free port in the range reserved for this repository's private test servers.
-fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    (57_710..=57_719)
-        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .ok_or_else(|| "no free port in 57710..=57719".into())
 }
 
 fn write_seed(
@@ -134,10 +122,8 @@ impl AuthorizedBroker {
 
     pub fn start_with(options: &BrokerOptions) -> Result<Self, Box<dyn std::error::Error>> {
         let directory = tempdir::Directory::create(&format!("authorized-bus-{}", Uuid::now_v7()))?;
-        let _starting = START
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let port = free_port()?;
+        let reserved = reserve_address()?;
+        let port = reserved.address.port();
         let admin = nkeys::KeyPair::new_user();
         let github = nkeys::KeyPair::new_user();
         let admin_seed = write_seed(directory.path(), "admin.nkey", &admin)?;
@@ -165,6 +151,7 @@ impl AuthorizedBroker {
         let broker = Self {
             child,
             port,
+            _reserved: reserved,
             admin_seed,
             github_seed,
             _directory: directory,
