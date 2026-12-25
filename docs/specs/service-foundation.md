@@ -55,7 +55,9 @@ Tests: `services/catalog/tests/admin.rs`, `services/catalog/tests/boot.rs`.
 ## Schema
 
 - One editable definition, `schema.sql`, describes the database.
-- Applying it to an empty database creates only `github_catalog` objects, and no table in another schema. Applying it again succeeds and changes nothing.
+- Applying it to an empty database creates only `github_catalog` objects, and no table in another schema. The whole definition is applied in one transaction, so a failure leaves nothing behind.
+- The service and the commands `connect-pat` and `reconnect-pat` apply it at each start. When `github_catalog` holds a table, they apply nothing: they lock no table and wait for no transaction that writes. An advisory lock lets only one process apply it at a time.
+- A database from an older `schema.sql` is therefore not changed, and nothing reports the difference. Recreate it.
 
 Tests: `crates/catalog/tests/schema.rs`.
 

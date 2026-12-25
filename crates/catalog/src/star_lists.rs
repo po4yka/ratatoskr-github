@@ -131,8 +131,19 @@ where
             fail_run(database, run_id, &failure).await?;
             return Ok(StarListSnapshotOutcome::Failed { run_id });
         }
+        let last_page = reply.page.lists.is_empty() || !reply.page.has_next_page;
+        // Without a cursor the next request would read the first page again.
+        if !last_page && reply.page.next_cursor.is_none() {
+            let failure = RunFailure {
+                reason: "the provider announced a next page of lists without a cursor".to_owned(),
+                code: "provider_unavailable",
+                list_name: None,
+            };
+            fail_run(database, run_id, &failure).await?;
+            return Ok(StarListSnapshotOutcome::Failed { run_id });
+        }
         record_page(database, run_id, &reply.page).await?;
-        if reply.page.lists.is_empty() || !reply.page.has_next_page {
+        if last_page {
             let (pages_processed, items_observed, additions, removals) =
                 apply_list_authority_and_complete(database, run_id, account_id).await?;
             return Ok(StarListSnapshotOutcome::Completed {
