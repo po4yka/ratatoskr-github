@@ -9,6 +9,7 @@ PartOf=ratatoskr.target
 
 [Service]
 Type=exec
+# The user and its group come from deploy/sysusers.d/ratatoskr-github.conf.
 User=ratatoskr-github
 Group=ratatoskr-github
 EnvironmentFile=/etc/ratatoskr/github.conf

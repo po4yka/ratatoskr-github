@@ -56,6 +56,13 @@ cargo build --workspace --locked --release
 `cargo deny --locked check` runs in its own `deny` job in `.github/workflows/ci.yml`, separate from
 the gate above, so a new RustSec advisory cannot hide a clippy or test failure behind it.
 
+The `artifact` job builds the `Dockerfile` on an arm64 runner and starts the result once. To see what it
+publishes, build the `export` stage; on an x86-64 machine this proves the build and the file list, not the target:
+
+```bash
+docker buildx build --target export --output type=local,dest=target/export .
+```
+
 The file-size ratchet is the one check that Cargo cannot express:
 
 ```bash

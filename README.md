@@ -266,7 +266,17 @@ Changes to star lists or backup policy do not by themselves change repository co
 
 ## Deployment
 
-A deployable example of every setting this service needs is `deploy/systemd/github.conf.example`; a test loads it through the service's own configuration loader. `deploy/systemd/ratatoskr-github.service` is the unit that runs the binary with it.
+A deployable example of every setting this service needs is `deploy/systemd/github.conf.example`; a test loads it through the service's own configuration loader. `deploy/systemd/ratatoskr-github.service` is the unit that runs the binary with it. `deploy/sysusers.d/ratatoskr-github.conf` declares the user and group it runs as.
+
+**Release artifact.** Each commit on `main` whose gate and arm64 smoke test pass publishes `ghcr.io/po4yka/ratatoskr-github:sha-<full commit SHA>`: the binary `ratatoskr-github-catalog` for `linux/arm64` (Debian 12, glibc 2.36), `SHA256SUMS` and an SPDX SBOM. It is not a container image. Verify it before you install it; [release-artifacts](https://github.com/po4yka/ratatoskr-workspace/blob/main/docs/specs/release-artifacts.md) holds the rules.
+
+```bash
+commit=<full commit SHA>
+gh attestation verify "oci://ghcr.io/po4yka/ratatoskr-github:sha-$commit" --repo po4yka/ratatoskr-github --source-digest "$commit" \
+  --signer-workflow po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml
+oras pull "ghcr.io/po4yka/ratatoskr-github:sha-$commit"
+sha256sum --check --strict SHA256SUMS
+```
 
 **PostgreSQL.** The target runs one PostgreSQL on port 5432 with one database, `ratatoskr`, created by `ratatoskr-platform`'s `deploy/postgres/01-database-and-roles.sql`, and every service connects to it as its own role. This service's role is `ratatoskr_github`: a PostgreSQL administrator runs `deploy/postgres/role.sql` after the Platform file and before the first start, then sets the password with `\password ratatoskr_github`. The role may connect and create, owns nothing else, and the service keeps its tables in the `github_catalog` schema. The example's `RATATOSKR__STORAGE__DATABASE_URL` is `postgres://ratatoskr_github:CHANGE-ME@127.0.0.1:5432/ratatoskr`. The database on port 5435 in `compose.yaml` and `DEVELOPMENT.md` is the development database only.
 
