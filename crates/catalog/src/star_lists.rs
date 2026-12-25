@@ -132,7 +132,7 @@ where
             return Ok(StarListSnapshotOutcome::Failed { run_id });
         }
         record_page(database, run_id, &reply.page).await?;
-        if reply.page.lists.is_empty() {
+        if reply.page.lists.is_empty() || !reply.page.has_next_page {
             let (pages_processed, items_observed, additions, removals) =
                 apply_list_authority_and_complete(database, run_id, account_id).await?;
             return Ok(StarListSnapshotOutcome::Completed {

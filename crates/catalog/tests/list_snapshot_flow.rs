@@ -67,11 +67,20 @@ fn list_edge(
 
 /// Wraps list edges into one full GraphQL enumeration page.
 fn lists_page(edges: &[serde_json::Value], end_cursor: Option<&str>) -> String {
+    connection_page(edges, true, end_cursor)
+}
+
+/// As [`lists_page`], and says whether GitHub has another page.
+fn connection_page(
+    edges: &[serde_json::Value],
+    has_next_page: bool,
+    end_cursor: Option<&str>,
+) -> String {
     json!({
         "data": {
             "viewer": {
                 "lists": {
-                    "pageInfo": {"hasNextPage": true, "endCursor": end_cursor},
+                    "pageInfo": {"hasNextPage": has_next_page, "endCursor": end_cursor},
                     "edges": edges,
                 }
             },
@@ -738,5 +747,80 @@ async fn listed_unstarred_repository_remains_member_without_touching_star_state(
     );
 
     database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_page_without_a_next_page_ends_the_enumeration()
+-> Result<(), Box<dyn std::error::Error>> {
+    // GitHub may send the cursor of the last page, or none.
+    for last_cursor in [Some("Mg"), None] {
+        let database = TestDatabase::create().await?;
+        let account_id = seed_account(&database.database).await?;
+        let gone = seed_list(&database.database, account_id, "gid://UserList/9", "gone").await?;
+        let server = MockServer::start().await;
+        let first = list_edge(
+            "gid://UserList/1",
+            "first",
+            false,
+            &[item_edge(300_000_091, "acme/first")],
+        );
+        let last = list_edge(
+            "gid://UserList/2",
+            "last",
+            false,
+            &[item_edge(300_000_092, "acme/last")],
+        );
+        mount_page(&server, false, connection_page(&[first], true, Some("MQ"))).await?;
+        mount_page(&server, true, connection_page(&[last], false, last_cursor)).await?;
+
+        let outcome = run_star_list_snapshot(
+            &database.database,
+            &ReqwestGithubApi::for_base_url(&server.uri())?,
+            &RateLimitLedger::new(),
+            &TokenRef::from_label("last-page"),
+            account_id,
+        )
+        .await?;
+
+        assert!(
+            matches!(
+                outcome,
+                StarListSnapshotOutcome::Completed {
+                    pages_processed: 2,
+                    items_observed: 2,
+                    lists_observed: 2,
+                    ..
+                }
+            ),
+            "{last_cursor:?} gave {outcome:?}"
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests.len(),
+            2,
+            "{last_cursor:?}: one request for each page"
+        );
+        let active: Vec<String> = sqlx::query_scalar(
+            "select name from github_catalog.star_lists where status = 'active' order by name",
+        )
+        .fetch_all(database.database.pool())
+        .await?;
+        assert_eq!(
+            active,
+            ["first", "last"],
+            "both pages are the new authority"
+        );
+        let removed: String =
+            sqlx::query_scalar("select status from github_catalog.star_lists where list_id = $1")
+                .bind(gone)
+                .fetch_one(database.database.pool())
+                .await?;
+        assert_eq!(
+            removed, "removed",
+            "a complete enumeration proves the absence"
+        );
+        database.cleanup().await?;
+    }
     Ok(())
 }
