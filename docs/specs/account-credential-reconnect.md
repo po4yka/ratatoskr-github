@@ -12,6 +12,7 @@ An account is `connected`, `reauthorization_required` or `revoked`. Synchronizat
 - A refusal of a token that was replaced in the meantime changes nothing.
 - The same transaction queues `platform.notification.raised.v1` on `evt.platform.notification.raised.v1` for the owner, with the class `operation_failed`. The text names the GitHub login and the command to run: `reconnect-pat <account-uuid>`. It has no `operation_ref`.
 - No request uses the token afterwards, so there is one notification for each refused token. Another one needs a reconnect and a new refusal.
+- The same transaction disables the [sync schedules](sync-scheduling.md#schedules) of the user.
 - A preview that finds the refusal answers 503. The next one is anonymous.
 
 Tests: `crates/catalog/tests/reauthorization.rs`, `services/catalog/tests/refused_token.rs`.
@@ -20,19 +21,20 @@ Tests: `crates/catalog/tests/reauthorization.rs`, `services/catalog/tests/refuse
 
 - `connect-pat <user-uuid>` reads a personal access token from standard input and creates the account of that Ratatoskr user as `connected`. The token is meant to be a fine-grained one.
 - A user who already has an account is refused before any contact with GitHub. The diagnostic names the command to run: `reconnect-pat <account-uuid>`.
-- The account and its encrypted credential are stored in one step.
+- The account, its encrypted credential and the registration of the [sync schedules](sync-scheduling.md#schedules) are stored in one step.
+- The command does not know the users of Platform. It accepts a user id that does not exist there, and then [nothing is synchronized](sync-scheduling.md#when-platform-refuses).
 
 ## Reconnecting
 
 - `reconnect-pat <account-uuid>` reads a new token from standard input and replaces the stored one. It takes an account that is `connected` or `reauthorization_required`, so it also rotates a token before it expires. A `revoked` or unknown account is refused.
 - The token must belong to the GitHub user of the account. A token of another GitHub user is refused. An account without a recorded GitHub user takes the identity of the token.
-- The account becomes `connected`, and the login and the recorded permissions are replaced.
+- The account becomes `connected`, the login and the recorded permissions are replaced, and the sync schedules are enabled.
 
 ## Rules for both commands
 
 - The token comes only from standard input. An argument beyond the identifier is refused, and no diagnostic repeats an argument or the token.
 - The token is checked with GitHub before anything is stored. When GitHub refuses it, limits the rate or cannot be reached, nothing changes.
-- On success the command prints one JSON object with `account_id`, `github_user_id`, `github_login` and the permission names in `granted`, `missing` and `unverified`. A missing permission does not stop the command.
+- On success the command prints one JSON object with `account_id`, `github_user_id`, `github_login`, the permission names in `granted`, `missing` and `unverified`, and `"sync_schedules": "requested"`. Standard error says that Platform has not confirmed the schedules. A missing permission does not stop the command.
 
 ## Permissions
 

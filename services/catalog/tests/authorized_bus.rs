@@ -27,6 +27,7 @@ use bus_support::{
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000971";
 const NOTIFICATION_SUBJECT: &str = "evt.platform.notification.raised.v1";
+const REGISTRATION_SUBJECT: &str = "cmd.platform.schedule.registration_requested.v1";
 const KNOWLEDGE_DURABLE: &str = "ratatoskr_knowledge_repository_requests";
 
 #[tokio::test]
@@ -310,5 +311,47 @@ async fn publish_results(
         fact_envelope(acknowledged_id, "ratatoskr-vault", None, &acknowledged)?,
     )
     .await?;
+    Ok(())
+}
+
+/// A start registers the sync schedules of an account whose earlier registration was lost, and the
+/// reviewed identity may publish them.
+#[tokio::test]
+async fn a_start_registers_the_sync_schedules_under_the_github_identity() -> TestResult {
+    let broker = AuthorizedBroker::start()?;
+    let admin = broker.connect(&broker.admin_seed).await?;
+    let context = provision(&admin, &GITHUB_DURABLES).await?;
+    let database = TestDatabase::create().await?;
+    sqlx::query(
+        "insert into github_catalog.github_accounts
+             (account_id, owner_ref, status, provider_user_id)
+         values ($1, $2, 'connected', 973001)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(OWNER)
+    .execute(database.database.pool())
+    .await?;
+
+    let running = Running::start(&broker.github_settings(), &database, Workers::default()).await?;
+
+    eventually("both registrations to be acknowledged", || async {
+        let published: i64 = sqlx::query_scalar(
+            "select count(*) from github_catalog.outbox
+             where subject = $1 and published_at is not null",
+        )
+        .bind(REGISTRATION_SUBJECT)
+        .fetch_one(database.database.pool())
+        .await?;
+        Ok::<_, Box<dyn std::error::Error>>((published == 2).then_some(()))
+    })
+    .await?;
+    context
+        .get_stream(bus_support::COMMANDS_STREAM)
+        .await?
+        .get_last_raw_message_by_subject(REGISTRATION_SUBJECT)
+        .await?;
+
+    running.stop().await?;
+    database.cleanup().await?;
     Ok(())
 }

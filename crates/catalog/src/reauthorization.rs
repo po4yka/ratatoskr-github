@@ -13,6 +13,7 @@ use crate::database::{Database, PersistenceError};
 use crate::envelopes::{EnvelopeBuildError, owner_event_envelope};
 use crate::messaging::enqueue;
 use crate::provider::ProviderError;
+use crate::schedules::register_in_tx;
 use crate::snapshot::TOKEN_REFUSED;
 
 /// Marks the account as `reauthorization_required` when `error` says that GitHub refused its token,
@@ -42,8 +43,8 @@ pub async fn note_refused_token(
     transaction.commit().await.map_err(PersistenceError::Query)
 }
 
-/// Marks a connected account as `reauthorization_required` and queues the notification in the same
-/// transaction. An account in another state is left alone, so a repeated refusal says nothing.
+/// Marks a connected account as `reauthorization_required` and queues the notification and the
+/// stop of the sync schedules in the same transaction. An account in another state is left alone, so a repeated refusal says nothing.
 async fn require_reauthorization_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -76,6 +77,7 @@ async fn require_reauthorization_in_tx(
     if marked == 0 {
         return Ok(());
     }
+    register_in_tx(transaction, &owner_ref).await?;
     match notification(Uuid::now_v7(), &owner_ref, login.as_deref(), account_id) {
         Ok(message) => enqueue(transaction, &message).await,
         Err(error) => {

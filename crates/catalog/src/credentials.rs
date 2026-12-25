@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::Database;
 use crate::provider::{TokenPermission, TokenPermissions};
+use crate::schedules::register_in_tx;
 
 /// Verified GitHub identity and scopes returned by provider authentication.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,8 +169,8 @@ pub async fn register_pat(
         .begin()
         .await
         .map_err(crate::PersistenceError::Query)?;
-    let known: Option<Option<i64>> = sqlx::query_scalar(
-        "select provider_user_id from github_catalog.github_accounts
+    let known: Option<(Option<i64>, String)> = sqlx::query_as(
+        "select provider_user_id, owner_ref from github_catalog.github_accounts
          where account_id = $1 and status <> 'revoked'
          for update",
     )
@@ -177,7 +178,7 @@ pub async fn register_pat(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(crate::PersistenceError::Query)?;
-    let known = known.ok_or(CredentialError::AccountUnavailable)?;
+    let (known, owner_ref) = known.ok_or(CredentialError::AccountUnavailable)?;
     if known.is_some_and(|provider_user_id| provider_user_id != verified.provider_user_id) {
         return Err(CredentialError::DifferentGithubUser);
     }
@@ -197,6 +198,7 @@ pub async fn register_pat(
     .await
     .map_err(crate::PersistenceError::Query)?;
     store_credential(&mut transaction, account_id, key, sealed).await?;
+    register_in_tx(&mut transaction, &owner_ref).await?;
     transaction
         .commit()
         .await
@@ -254,7 +256,7 @@ pub async fn connect_pat(
          values ($1, $2, 'connected', $3, $4, $5, $6, $7)",
     )
     .bind(account_id)
-    .bind(owner_ref)
+    .bind(&owner_ref)
     .bind(verified.provider_user_id)
     .bind(&verified.login)
     .bind(granted_names(verified))
@@ -264,6 +266,7 @@ pub async fn connect_pat(
     .await
     .map_err(crate::PersistenceError::Query)?;
     store_credential(&mut transaction, account_id, key, sealed).await?;
+    register_in_tx(&mut transaction, &owner_ref).await?;
     transaction
         .commit()
         .await

@@ -43,13 +43,13 @@ bodies are limited to 16 KiB, and no route accepts or returns a GitHub token.
 
 The platform scheduler publishes `cmd.github.sync.requested.v1`. The payload is the JSON of the schedule row, and it has one member, `mode` (`incremental` or `full`). The tenant of the envelope decides the account. The service queues the command, acknowledges it and reports the progress and the end of the Platform operation on `evt.platform.operation.reported.v1`. [specs/sync-scheduling.md](specs/sync-scheduling.md) has the rules, the statuses and the error codes.
 
-Schedule registration is not an interface of this service: an operator registers the two schedules in Platform (see README "Scheduled synchronization").
+The service registers the two schedules of each user itself ([sync-scheduling](specs/sync-scheduling.md#schedules)).
 
 ## Outbound
 
 Repository/star/list/policy events, operation progress/results, Knowledge analysis requests, and Vault desired-policy commands. Every outbox row stores the complete canonical envelope
 (`EventEnvelope` or `CommandEnvelope`) under a class-prefixed subject, and the envelope id is the
-row id, which the relay sends as `Nats-Msg-Id`. Besides the operation reports above, three subjects are relayed:
+row id, which the relay sends as `Nats-Msg-Id`. Besides the operation reports above, four subjects are relayed:
 
 - `evt.knowledge.repository_analysis.requested.v1`, an `EventEnvelope` around
   `RepositoryAnalysisRequested` (producer `ratatoskr-github`, aggregate `repository:<id>`,
@@ -58,6 +58,9 @@ row id, which the relay sends as `Nats-Msg-Id`. Besides the operation reports ab
 - `cmd.vault.backup_policy.apply_requested.v1`, a `CommandEnvelope` around
   `VaultBackupPolicyApplyRequested` (aggregate and correlation `backup_policy:<version>`, no
   tenant because the policy is catalog-wide);
+- `cmd.platform.schedule.registration_requested.v1`, a `CommandEnvelope` around
+  `PlatformScheduleRegistrationRequested` (aggregate `schedule-registration:ratatoskr-github.<name>`,
+  tenant the owner), created at a connect, a reconnect, a refused token, each start and once a day;
 - `evt.platform.notification.raised.v1`, an `EventEnvelope` around `NotificationRaised` (tenant the
   owner), created when GitHub refuses the token of an account.
 
