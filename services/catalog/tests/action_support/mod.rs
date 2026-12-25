@@ -32,6 +32,7 @@ pub const README_TEXT: &str = "# Tracked repository\n\nBytes Knowledge reads bac
 pub struct Harness {
     pub database: TestDatabase,
     pub provider: MockServer,
+    state: RepositoryApiState,
     router: Router,
 }
 
@@ -93,16 +94,23 @@ impl Harness {
             .respond_with(readme_response)
             .mount(&provider)
             .await;
-        let router = domain_router(RepositoryApiState::new(
+        let state = RepositoryApiState::new(
             database.database.clone(),
             ReqwestGithubApi::for_base_url(&provider.uri())?,
             credential_key,
-        ));
+        );
+        let router = domain_router(state.clone());
         Ok(Self {
             database,
             provider,
+            state,
             router,
         })
+    }
+
+    /// Waits for the actions that still run, as a shutdown does.
+    pub async fn finish_actions(&self) {
+        self.state.finish_actions().await;
     }
 
     /// Posts one action as `user` and returns the status and the JSON answer.

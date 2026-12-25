@@ -16,6 +16,7 @@ use axum::routing::get;
 use ratatoskr_github_catalog::{Database, PersistenceError, messaging};
 use ratatoskr_service_runtime::{ComponentState, Readiness};
 
+mod action_runs;
 pub mod bus;
 mod caller;
 mod consumers;

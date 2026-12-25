@@ -48,7 +48,7 @@ Tests: `crates/catalog/tests/telemetry.rs`.
 
 - Every operator response carries `Cache-Control: no-store`. An unknown path fails.
 - The metrics are the gauges `github_catalog_process_info` and `github_catalog_outbox_undeliverable`. The second one counts the outbox rows that can never be published. It is absent while the database does not answer.
-- After SIGTERM the process stops within the shutdown limit. A request or a bus task that is still running then ends the process with an error.
+- After SIGTERM the process stops within the shutdown limit. A request, a repository action whose caller left, or a bus task that is still running then ends the process with an error.
 
 Tests: `services/catalog/tests/admin.rs`, `services/catalog/tests/boot.rs`.
 

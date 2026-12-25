@@ -32,13 +32,13 @@ use ratatoskr_identifiers::{SafeMessage, TenantRef};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use time::OffsetDateTime;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::caller::mutation_source;
+use crate::action_runs::action;
 use crate::preview_answer::PreviewAnswer;
 use crate::readme_blobs;
 use crate::reads;
-use crate::repository_action_attempts::{ActionClaim, claim_action, complete_action};
 
 const USER_HEADER: &str = "x-ratatoskr-user-id";
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
@@ -46,7 +46,8 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Collaborators shared by repository domain handlers.
 #[derive(Debug, Clone)]
 pub struct RepositoryApiState {
-    database: Database,
+    pub(crate) database: Database,
+    pub(crate) action_runs: TaskTracker,
     provider: ReqwestGithubApi,
     ledger: Arc<RateLimitLedger>,
     credential_key: Option<CredentialKey>,
@@ -63,11 +64,19 @@ impl RepositoryApiState {
     ) -> Self {
         Self {
             database,
+            action_runs: TaskTracker::new(),
             provider,
             ledger: Arc::new(RateLimitLedger::new()),
             credential_key,
             reader_service_secret: None,
         }
+    }
+
+    /// Waits for the actions that still run after their caller left. The listener has stopped by
+    /// then, so no new one starts.
+    pub async fn finish_actions(&self) {
+        self.action_runs.close();
+        self.action_runs.wait().await;
     }
 
     /// Mounts the internal README byte route behind this shared bearer secret.
@@ -185,37 +194,19 @@ async fn preview(
     map_preview(&fresh.body, star_account).map(|preview| Json(preview.into()))
 }
 
-async fn action(
-    State(state): State<RepositoryApiState>,
-    headers: HeaderMap,
-    payload: Result<Json<RepositoryActionRequest>, JsonRejection>,
-) -> Result<Json<RepositoryActionResult>, ApiFault> {
-    let user_id = authenticated_user(&headers)?;
-    let source = mutation_source(&headers)?;
-    let Json(request) = payload.map_err(|_| ApiFault::InvalidRequest)?;
-    validate_action_target(&request)?;
-    let owner_ref = format!("user:{user_id}");
-    match claim_action(&state.database, &owner_ref, &request)
-        .await
-        .map_err(|_| ApiFault::Persistence)?
+/// Runs the steps of an action whose key is claimed.
+pub(crate) async fn perform_action(
+    state: &RepositoryApiState,
+    user_id: Uuid,
+    source: MutationSource,
+    request: &RepositoryActionRequest,
+) -> Result<RepositoryActionResult, ApiFault> {
+    if request.mode == RepositoryActionCapability::Star
+        && let Some(reason) = star_refusal(state, user_id, request).await?
     {
-        ActionClaim::Execute => {}
-        ActionClaim::Replay(result) => return Ok(Json(result)),
-        ActionClaim::Conflict => return Err(ApiFault::IdempotencyConflict),
+        return Ok(refused_star_result(reason));
     }
-    let result = if request.mode == RepositoryActionCapability::Star {
-        if let Some(reason) = star_refusal(&state, user_id, &request).await? {
-            refused_star_result(reason)
-        } else {
-            execute_catalog_action(&state, user_id, source, &request).await?
-        }
-    } else {
-        execute_catalog_action(&state, user_id, source, &request).await?
-    };
-    // The in-flight response preserves observed component truth even when the
-    // final replay write fails after a provider-confirmed mutation.
-    let _recorded = complete_action(&state.database, &owner_ref, &request, &result).await;
-    Ok(Json(result))
+    execute_catalog_action(state, user_id, source, request).await
 }
 
 async fn execute_catalog_action(
@@ -577,7 +568,7 @@ fn action_stopped_at_metadata(
     )
 }
 
-fn validate_action_target(request: &RepositoryActionRequest) -> Result<(), ApiFault> {
+pub(crate) fn validate_action_target(request: &RepositoryActionRequest) -> Result<(), ApiFault> {
     let (owner, name) = repository_parts(&request.target.canonical_url)?;
     let expected = format!("{owner}/{name}");
     if request
@@ -763,6 +754,7 @@ pub(crate) enum ApiFault {
     ProviderUnavailable,
     Persistence,
     IdempotencyConflict,
+    ActionInProgress,
 }
 
 impl ApiFault {
@@ -779,7 +771,9 @@ impl ApiFault {
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
             Self::NotFound | Self::AccountNotFound | Self::ListNotFound => StatusCode::NOT_FOUND,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::ProviderUnavailable | Self::Persistence => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ProviderUnavailable | Self::Persistence | Self::ActionInProgress => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::IdempotencyConflict => StatusCode::CONFLICT,
         }
     }
@@ -824,6 +818,11 @@ impl ApiFault {
             Self::Persistence => (
                 "github.catalog.unavailable",
                 "The GitHub catalog is temporarily unavailable.",
+                true,
+            ),
+            Self::ActionInProgress => (
+                "github.action.in_progress",
+                "The repository action is still running.",
                 true,
             ),
             Self::IdempotencyConflict => (

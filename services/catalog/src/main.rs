@@ -129,7 +129,7 @@ async fn serve(config: Config) -> Result<(), ProcessError> {
     let servers = async {
         tokio::try_join!(
             serve_listener(admin_listener, admin_router(operator), &stop),
-            serve_listener(api_listener, domain_router(repository_api), &stop),
+            serve_listener(api_listener, domain_router(repository_api.clone()), &stop),
         )
     };
     let work = async {
@@ -158,17 +158,20 @@ async fn serve(config: Config) -> Result<(), ProcessError> {
     // The requests and the bus tasks end side by side, so that one limit bounds the stop.
     let limit = Duration::from_millis(config.limits.shutdown_timeout_ms);
     let requests = async {
-        if !serving {
-            return Ok(());
-        }
-        tokio::time::timeout(limit, servers)
+        let stopped = async {
+            if serving {
+                servers.await?;
+            }
+            repository_api.finish_actions().await;
+            Ok(())
+        };
+        tokio::time::timeout(limit, stopped)
             .await
             .unwrap_or_else(|_elapsed| {
                 Err(std::io::Error::other(
-                    "service listeners did not stop within the shutdown bound",
+                    "the requests and actions did not end within the shutdown bound",
                 ))
             })
-            .map(|_| ())
             .map_err(ProcessError::Serve)
     };
     let (served, drained) = tokio::join!(requests, tasks.drain(limit));

@@ -33,7 +33,9 @@ Repository interaction API actions use `repository_action_attempts`. Its opaque
 idempotency key is globally bound to one `user:<uuid>` owner and one complete
 request fingerprint (target, mode, account, confirmation reference). A terminal
 row contains the exact shared result JSON. An in-progress row contains no result;
-a completed row must contain one. This is replay authority, not provider-token or
+a completed row must contain one. `claim_id` names the run that holds the key and
+`claimed_at` when it took it, so that a repeat can take over the claim of a dead
+process. This is replay authority, not provider-token or
 Telegram callback storage.
 
 Watches and Knowledge requests (item 9) replace the placeholder `repository_watches` with a
