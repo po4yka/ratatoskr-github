@@ -49,7 +49,12 @@ impl Database {
         Ok(Self { pool })
     }
 
-    /// Applies the current editable schema definition.
+    /// Applies the current editable schema definition to a database that has no catalog table.
+    ///
+    /// The operator commands call this beside the running service. `create index if not exists`
+    /// locks its table before it looks for the index, and it keeps the lock until the commit, so a
+    /// second application could deadlock with a transaction that writes. The definition is applied
+    /// in one transaction, so one table proves that all of it is there.
     ///
     /// # Errors
     ///
@@ -61,10 +66,19 @@ impl Database {
             .execute(&mut *transaction)
             .await
             .map_err(PersistenceError::Schema)?;
-        transaction
-            .execute(SCHEMA)
-            .await
-            .map_err(PersistenceError::Schema)?;
+        let applied: bool = sqlx::query_scalar(
+            "select exists (select 1 from pg_catalog.pg_tables
+                            where schemaname = 'github_catalog')",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(PersistenceError::Schema)?;
+        if !applied {
+            transaction
+                .execute(SCHEMA)
+                .await
+                .map_err(PersistenceError::Schema)?;
+        }
         transaction.commit().await.map_err(PersistenceError::Schema)
     }
 

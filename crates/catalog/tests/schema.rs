@@ -126,6 +126,65 @@ async fn owned_schema_applies_twice_without_cross_schema_objects()
     Ok(())
 }
 
+/// `connect-pat` and `reconnect-pat` apply the schema beside the running service, so a transaction
+/// that writes must not hold them back, and they must not hold a lock that it needs.
+#[tokio::test]
+async fn applying_the_schema_again_waits_for_no_writer() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "select format('%I.%I', schemaname, tablename) from pg_tables
+         where schemaname = 'github_catalog' order by tablename",
+    )
+    .fetch_all(database.database.pool())
+    .await?;
+    // The lock that every insert, update and delete takes.
+    let mut writer = database.database.pool().begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "lock table {} in row exclusive mode",
+        tables.join(", ")
+    )))
+    .execute(&mut *writer)
+    .await?;
+
+    let applied = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        database.database.apply_schema(),
+    )
+    .await;
+
+    writer.rollback().await?;
+    applied.map_err(|_| "the schema waited for a transaction that writes")??;
+    database.cleanup().await?;
+    Ok(())
+}
+
+/// Only the tables prove that the definition was applied. The empty schema proves nothing.
+#[tokio::test]
+async fn an_empty_schema_gets_its_tables() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let count = "select count(*) from pg_tables where schemaname = 'github_catalog'";
+    let complete: i64 = sqlx::query_scalar(count)
+        .fetch_one(database.database.pool())
+        .await?;
+    for statement in [
+        "drop schema github_catalog cascade",
+        "create schema github_catalog",
+    ] {
+        sqlx::query(statement)
+            .execute(database.database.pool())
+            .await?;
+    }
+
+    database.database.apply_schema().await?;
+
+    let applied: i64 = sqlx::query_scalar(count)
+        .fetch_one(database.database.pool())
+        .await?;
+    assert_eq!(applied, complete);
+    database.cleanup().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn repository_action_attempts_bind_keys_to_one_owner_and_terminal_result()
 -> Result<(), Box<dyn std::error::Error>> {
