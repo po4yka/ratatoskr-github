@@ -55,11 +55,7 @@ pub(crate) async fn release_unstarred_repository_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repository_id: Uuid,
 ) -> Result<(), PersistenceError> {
-    sqlx::query("select 1 from github_catalog.repositories where repository_id = $1 for update")
-        .bind(repository_id)
-        .execute(&mut **transaction)
-        .await
-        .map_err(PersistenceError::Query)?;
+    lock_repository_in_tx(transaction, repository_id).await?;
     sqlx::query(
         "update github_catalog.repositories repository
          set mode = null, updated_at = now()
@@ -72,5 +68,18 @@ pub(crate) async fn release_unstarred_repository_in_tx(
     .execute(&mut **transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    Ok(())
+}
+
+/// Makes the decisions about the mode of one repository take turns until the transaction ends.
+pub(crate) async fn lock_repository_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repository_id: Uuid,
+) -> Result<(), PersistenceError> {
+    sqlx::query("select 1 from github_catalog.repositories where repository_id = $1 for update")
+        .bind(repository_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(PersistenceError::Query)?;
     Ok(())
 }

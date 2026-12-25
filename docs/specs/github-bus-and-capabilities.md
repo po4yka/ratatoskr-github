@@ -71,7 +71,7 @@ Tests: `services/catalog/tests/bus.rs`, `services/catalog/tests/sync_bus.rs`, `s
 ## Capabilities
 
 - `GET /v1/capabilities` needs no identity and returns exactly `{"repository_preview":true,"repository_actions":["metadata","track","star"]}`.
-- The shape does not change, because the browser extension reads it key by key. It shows no account or credential data.
+- Neither the shape nor the list of actions changes, because the browser extension and the mobile client read them as closed. `untrack` and `unstar` exist and are not named here. It shows no account or credential data.
 
 Tests: `services/catalog/tests/repository_api.rs`.
 

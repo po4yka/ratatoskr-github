@@ -51,6 +51,10 @@ async fn the_answers_equal_the_committed_examples() -> TestResult {
             "/v1/gh/repositories?limit=2&relation=starred".to_owned(),
         ),
         ("repository", format!("/v1/gh/repositories/{}", uuid(1))),
+        (
+            "repository-tracked-only",
+            format!("/v1/gh/repositories/{}", uuid(4)),
+        ),
         ("lists", "/v1/gh/lists".to_owned()),
     ] {
         let (status, body) = fixture.get(USER, &path).await?;

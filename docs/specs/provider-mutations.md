@@ -2,7 +2,7 @@
 
 Confirmed writes to GitHub: star, unstar, and adding a repository to a star list or removing it from one. The user sees one truthful result per write.
 
-The service uses the star write through the [repository API](repository-interaction-api.md). Unstar, list writes and batches are library functions without a route yet.
+The service uses the star and the unstar through the [repository API](repository-interaction-api.md). List writes and batches are library functions without a route yet.
 
 ## Authorization
 
@@ -24,7 +24,7 @@ The service uses the star write through the [repository API](repository-interact
 - GitHub must confirm the requested state. An answer with another state is `failed`, and local state stays as it was.
 - A key succeeds once. A retry of a successful key makes no provider call and adds no second successful row. A failure or a refusal does not use the key up, so the retry goes to GitHub again.
 - Starring a repository that is already starred keeps its recorded star time.
-- A synchronization that started before the write does not change the star back; see [star synchronization](star-snapshot.md#a-confirmed-write-during-a-run).
+- A synchronization that started before the write does not change the star back; see [star synchronization](star-snapshot.md#a-confirmed-write-during-a-run). This rule covers stars only. A star list snapshot that started before a list write can still change that membership back, so a route for list writes needs the same rule first.
 - When GitHub confirmed the write and a local step failed after it, the result says so. The write is never undone.
 - A confirmed new star or unstar, a list filing and a list removal mark the backup policy as changed.
 

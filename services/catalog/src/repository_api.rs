@@ -15,10 +15,9 @@ use ratatoskr_github_catalog::provider::{
 };
 use ratatoskr_github_catalog::rate_limit::{RateLimitLedger, TokenRef};
 use ratatoskr_github_catalog::{
-    AliasKind, AppliedOutcome, CredentialKey, Database, MutationContext, MutationError,
-    MutationRequest, MutationSource, MutationStatus, ObserveError, ProviderAccess, RefusalReason,
-    RepositoryRef, TrackOutcome, allows_star_write, apply_alias_observation, execute_mutation,
-    load_active_pat, note_refused_token, record_fresh_repository, track_repository,
+    AliasKind, AppliedOutcome, CredentialKey, Database, MutationSource, ObserveError,
+    ProviderAccess, TrackOutcome, allows_star_write, apply_alias_observation, load_active_pat,
+    note_refused_token, record_fresh_repository, track_repository,
 };
 use ratatoskr_github_contracts::{
     GitHubAccountRef, GitHubRepositoryNumericId, GitHubRepositoryUrl, RepositoryActionCapability,
@@ -29,7 +28,7 @@ use ratatoskr_github_contracts::{
     RepositoryPreviewTarget, RepositoryProviderStarOutcome,
 };
 use ratatoskr_identifiers::{SafeMessage, TenantRef};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Serialize;
 use time::OffsetDateTime;
 use tokio_util::task::TaskTracker;
@@ -39,6 +38,8 @@ use crate::action_runs::action;
 use crate::preview_answer::PreviewAnswer;
 use crate::readme_blobs;
 use crate::reads;
+use crate::star_actions::{refused_star_result, star_refusal, star_result, write_star};
+use crate::undo_actions::{unstar, untrack};
 
 const USER_HEADER: &str = "x-ratatoskr-user-id";
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
@@ -48,9 +49,9 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub struct RepositoryApiState {
     pub(crate) database: Database,
     pub(crate) action_runs: TaskTracker,
-    provider: ReqwestGithubApi,
-    ledger: Arc<RateLimitLedger>,
-    credential_key: Option<CredentialKey>,
+    pub(crate) provider: ReqwestGithubApi,
+    pub(crate) ledger: Arc<RateLimitLedger>,
+    pub(crate) credential_key: Option<CredentialKey>,
     reader_service_secret: Option<SecretString>,
 }
 
@@ -201,12 +202,15 @@ pub(crate) async fn perform_action(
     source: MutationSource,
     request: &RepositoryActionRequest,
 ) -> Result<RepositoryActionResult, ApiFault> {
-    if request.mode == RepositoryActionCapability::Star
-        && let Some(reason) = star_refusal(state, user_id, request).await?
-    {
-        return Ok(refused_star_result(reason));
+    match request.mode {
+        RepositoryActionCapability::Untrack => untrack(state, user_id, request).await,
+        RepositoryActionCapability::Unstar => unstar(state, user_id, source, request).await,
+        RepositoryActionCapability::Star => match star_refusal(state, user_id, request).await? {
+            Some(reason) => Ok(refused_star_result(reason)),
+            None => execute_catalog_action(state, user_id, source, request).await,
+        },
+        _ => execute_catalog_action(state, user_id, source, request).await,
     }
-    execute_catalog_action(state, user_id, source, request).await
 }
 
 async fn execute_catalog_action(
@@ -217,7 +221,8 @@ async fn execute_catalog_action(
 ) -> Result<RepositoryActionResult, ApiFault> {
     let fetched = match fetch_action_metadata(state, user_id, request).await? {
         Ok(fetched) => fetched,
-        Err(result) => return Ok(result),
+        Err(ActionStop::ProviderUnavailable) => return Ok(metadata_provider_failure(request.mode)),
+        Err(ActionStop::TargetChanged) => return Ok(target_changed_result(request.mode)),
     };
     let fresh = &fetched.fresh;
     let Ok(provider_repository_id) =
@@ -276,15 +281,8 @@ async fn execute_catalog_action(
         Err(_) => return Ok(metadata_persistence_failure(request.mode)),
     };
     if request.mode == RepositoryActionCapability::Star {
-        return execute_star_action(
-            state,
-            user_id,
-            source,
-            request,
-            provider_repository_id,
-            metadata,
-        )
-        .await;
+        let write = write_star(state, user_id, source, request, provider_repository_id).await?;
+        return Ok(star_result(metadata, &write));
     }
     let desired_backup = match request.mode {
         RepositoryActionCapability::Track => {
@@ -311,129 +309,9 @@ async fn execute_catalog_action(
     ))
 }
 
-async fn execute_star_action(
-    state: &RepositoryApiState,
-    user_id: Uuid,
-    source: MutationSource,
-    request: &RepositoryActionRequest,
-    provider_repository_id: i64,
-    metadata: RepositoryMetadataOutcome,
-) -> Result<RepositoryActionResult, ApiFault> {
-    let account_id = star_account_id(request)?;
-    let Some(key) = state.credential_key.as_ref() else {
-        return Ok(star_component_failed(
-            metadata,
-            RepositoryActionFailureReason::DependencyUnavailable,
-        ));
-    };
-    let Ok(credential) = load_active_pat(&state.database, account_id, key).await else {
-        return Ok(star_component_failed(
-            metadata,
-            RepositoryActionFailureReason::DependencyUnavailable,
-        ));
-    };
-    let (owner, name) = request
-        .target
-        .repository_full_name
-        .as_str()
-        .split_once('/')
-        .ok_or(ApiFault::InvalidRequest)?;
-    let token = TokenRef::from_label(account_id.to_string());
-    let context = MutationContext {
-        account_id,
-        principal: format!("user:{user_id}"),
-        source,
-    };
-    let outcome = execute_mutation(
-        &state.database,
-        &state.provider,
-        &state.ledger,
-        &token,
-        Some(credential.expose_secret()),
-        &context,
-        MutationRequest::Star {
-            repository: RepositoryRef {
-                provider_repository_id,
-                owner: owner.to_owned(),
-                name: name.to_owned(),
-            },
-            idempotency_key: request.idempotency_key.as_str().to_owned(),
-        },
-    )
-    .await;
-    let (provider_star, desired_backup) = match outcome {
-        Ok(outcome) => match outcome.status {
-            MutationStatus::Applied => (
-                RepositoryProviderStarOutcome::Succeeded,
-                RepositoryDesiredBackupOutcome::Accepted,
-            ),
-            MutationStatus::AlreadyApplied => (
-                RepositoryProviderStarOutcome::AlreadyApplied,
-                RepositoryDesiredBackupOutcome::AlreadyApplied,
-            ),
-            MutationStatus::Rejected { reason } => (
-                RepositoryProviderStarOutcome::Refused {
-                    reason: map_mutation_refusal(reason),
-                },
-                RepositoryDesiredBackupOutcome::Skipped {
-                    reason: RepositoryActionSkipReason::PrerequisiteFailed,
-                },
-            ),
-            MutationStatus::Failed { .. } => (
-                RepositoryProviderStarOutcome::Failed {
-                    reason: RepositoryActionFailureReason::ProviderUnavailable,
-                },
-                RepositoryDesiredBackupOutcome::Skipped {
-                    reason: RepositoryActionSkipReason::PrerequisiteFailed,
-                },
-            ),
-        },
-        Err(MutationError::ProviderConfirmedPersistence { .. }) => (
-            RepositoryProviderStarOutcome::Succeeded,
-            RepositoryDesiredBackupOutcome::Failed {
-                reason: RepositoryActionFailureReason::PolicyPublicationFailed,
-            },
-        ),
-        Err(_) => {
-            return Ok(star_component_failed(
-                metadata,
-                RepositoryActionFailureReason::DependencyUnavailable,
-            ));
-        }
-    };
-    Ok(RepositoryActionResult::new(
-        metadata,
-        provider_star,
-        desired_backup,
-    ))
-}
-
-fn map_mutation_refusal(reason: RefusalReason) -> RepositoryActionRefusalReason {
-    match reason {
-        RefusalReason::MissingScope => RepositoryActionRefusalReason::ScopeMissing,
-        RefusalReason::AccountNotConnected => RepositoryActionRefusalReason::AccountRequired,
-        RefusalReason::AutoNotDirectlyRequestable
-        | RefusalReason::RepositoryCurrentlyStarred
-        | RefusalReason::RepositoryIgnored => RepositoryActionRefusalReason::NotAuthorized,
-    }
-}
-
-fn star_component_failed(
-    metadata: RepositoryMetadataOutcome,
-    reason: RepositoryActionFailureReason,
-) -> RepositoryActionResult {
-    RepositoryActionResult::new(
-        metadata,
-        RepositoryProviderStarOutcome::Failed { reason },
-        RepositoryDesiredBackupOutcome::Skipped {
-            reason: RepositoryActionSkipReason::PrerequisiteFailed,
-        },
-    )
-}
-
 /// The fresh repository an action fetched with the caller's access, kept with that access so the
 /// README is fetched through the same credential and rate-limit budget.
-struct FetchedMetadata {
+pub(crate) struct FetchedMetadata {
     fresh: FreshRepository,
     token: TokenRef,
     credential: Option<SecretString>,
@@ -456,11 +334,19 @@ async fn note_failure(
     }
 }
 
-async fn fetch_action_metadata(
+/// Why the repository of an action could not be read from GitHub as the request names it.
+pub(crate) enum ActionStop {
+    /// GitHub or the rate budget did not answer the read.
+    ProviderUnavailable,
+    /// The number and the name do not belong together any more.
+    TargetChanged,
+}
+
+pub(crate) async fn fetch_action_metadata(
     state: &RepositoryApiState,
     user_id: Uuid,
     request: &RepositoryActionRequest,
-) -> Result<Result<FetchedMetadata, RepositoryActionResult>, ApiFault> {
+) -> Result<Result<FetchedMetadata, ActionStop>, ApiFault> {
     let account = eligible_account(state, user_id).await?;
     let used_since = OffsetDateTime::now_utc();
     let credential = match (&account, &state.credential_key) {
@@ -474,7 +360,7 @@ async fn fetch_action_metadata(
         |account| account.account_id.to_string(),
     ));
     if state.ledger.acquire(&token_ref).is_err() {
-        return Ok(Err(metadata_provider_failure(request.mode)));
+        return Ok(Err(ActionStop::ProviderUnavailable));
     }
     let (owner, name) = repository_parts(&request.target.canonical_url)?;
     let reply = state
@@ -498,12 +384,12 @@ async fn fetch_action_metadata(
                 &error,
             )
             .await;
-            return Ok(Err(metadata_provider_failure(request.mode)));
+            return Ok(Err(ActionStop::ProviderUnavailable));
         }
     };
     state.ledger.observe(&token_ref, &reply.rate_limit);
     let FetchOutcome::Fresh(fresh) = reply.outcome else {
-        return Ok(Err(metadata_provider_failure(request.mode)));
+        return Ok(Err(ActionStop::ProviderUnavailable));
     };
     let numeric_matches = i64::try_from(request.target.github_repository_numeric_id.get())
         .is_ok_and(|expected| expected == fresh.body.provider_repository_id);
@@ -518,7 +404,7 @@ async fn fetch_action_metadata(
             credential,
         }))
     } else {
-        Ok(Err(target_changed_result(request.mode)))
+        Ok(Err(ActionStop::TargetChanged))
     }
 }
 
@@ -581,58 +467,6 @@ pub(crate) fn validate_action_target(request: &RepositoryActionRequest) -> Resul
     } else {
         Err(ApiFault::InvalidRequest)
     }
-}
-
-async fn star_refusal(
-    state: &RepositoryApiState,
-    user_id: Uuid,
-    request: &RepositoryActionRequest,
-) -> Result<Option<RepositoryActionRefusalReason>, ApiFault> {
-    let account_id = star_account_id(request)?;
-    let account = sqlx::query_as::<_, (String, Vec<String>, Vec<String>)>(
-        "select status, granted_scopes, unverified_permissions
-         from github_catalog.github_accounts
-         where account_id = $1 and owner_ref = $2",
-    )
-    .bind(account_id)
-    .bind(format!("user:{user_id}"))
-    .fetch_optional(state.database.pool())
-    .await
-    .map_err(|_| ApiFault::Persistence)?;
-    let Some((status, granted, unverified)) = account else {
-        return Ok(Some(RepositoryActionRefusalReason::NotAuthorized));
-    };
-    if status != "connected" {
-        return Ok(Some(RepositoryActionRefusalReason::AccountRequired));
-    }
-    if !allows_star_write(&granted, &unverified) {
-        return Ok(Some(RepositoryActionRefusalReason::ScopeMissing));
-    }
-    if state.credential_key.is_none() {
-        return Ok(Some(RepositoryActionRefusalReason::AccountRequired));
-    }
-    Ok(None)
-}
-
-fn star_account_id(request: &RepositoryActionRequest) -> Result<Uuid, ApiFault> {
-    request
-        .account_ref
-        .as_ref()
-        .and_then(|account| account.as_str().strip_prefix("github-account:"))
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .ok_or(ApiFault::InvalidRequest)
-}
-
-fn refused_star_result(reason: RepositoryActionRefusalReason) -> RepositoryActionResult {
-    RepositoryActionResult::new(
-        RepositoryMetadataOutcome::Skipped {
-            reason: RepositoryActionSkipReason::PrerequisiteFailed,
-        },
-        RepositoryProviderStarOutcome::Refused { reason },
-        RepositoryDesiredBackupOutcome::Skipped {
-            reason: RepositoryActionSkipReason::PrerequisiteFailed,
-        },
-    )
 }
 
 /// The one connected account of a user, and whether its token may star.

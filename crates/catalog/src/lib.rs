@@ -36,6 +36,7 @@ mod star_authority;
 mod star_lists;
 mod sync_queue;
 mod telemetry;
+mod untrack;
 mod user_repositories;
 mod watches;
 
@@ -87,6 +88,9 @@ pub use star_lists::{
 };
 pub use sync_queue::{SyncStep, run_next_sync_command};
 pub use telemetry::{TelemetryError, init_telemetry};
+pub use untrack::{
+    PolicyAfterUndo, UntrackOutcome, untrack_repository, user_holds_repository_in_policy,
+};
 pub use watches::{
     AnalysisDispatch, AnalysisRequestState, RepositoryAnalysisRequestStatus, TerminalFactOutcome,
     WatchBaseline, WatchError, WatchEvaluation, WatchRegistration,

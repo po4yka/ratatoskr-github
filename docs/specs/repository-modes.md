@@ -29,6 +29,15 @@ Tests: `crates/catalog/tests/mode_flow.rs`, `crates/catalog/tests/mutation_flow.
 
 Tests: `crates/catalog/tests/mode_flow.rs`, `crates/catalog/tests/incremental_mode_flow.rs`, `crates/catalog/tests/confirmed_star_writes.rs`.
 
+## The end of a track
+
+- `tracked` is one value for all users. When a user [untracks](repository-interaction-api.md#undo) and no user has an enabled watch any more, the repository becomes `auto` if any account stars it, and unclassified otherwise.
+- A star list alone does not keep a repository in the backup policy. A repository that was tracked and is only in a list leaves the policy.
+- The mirror and its snapshots stay in Vault. Leaving the policy deletes neither.
+- Only a user who has or had a watch on the repository can end the mode this way.
+
+Tests: `services/catalog/tests/undo_actions.rs`.
+
 ## Audit
 
 - Each accepted mode request, also one that changes nothing, writes one `mode_set` audit row with the principal, the source, the old and the new mode, the time and the idempotency key.

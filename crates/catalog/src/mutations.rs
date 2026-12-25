@@ -21,7 +21,9 @@ use crate::provider::{ProviderError, TokenPermission, allows_star_write};
 use crate::provider_mutations::MutationApi;
 use crate::rate_limit::{RateLimitLedger, TokenRef};
 use crate::reauthorization::note_refused_token;
-use crate::star_authority::{lock_star_authority_in_tx, release_unstarred_repository_in_tx};
+use crate::star_authority::{
+    lock_repository_in_tx, lock_star_authority_in_tx, release_unstarred_repository_in_tx,
+};
 use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// The calling product flow that owns the confirmation UX.
@@ -639,7 +641,8 @@ async fn persist_confirmed_star<G: MutationApi>(
 
 /// Converges the star projection and mode governance for one direction.
 /// Starring promotes only unclassified entries to auto; unstarring releases
-/// auto back to unclassified when no other account stars the repository. Explicit modes are never overridden.
+/// auto back to unclassified when no other account stars the repository.
+/// Explicit modes are never overridden.
 async fn apply_star_projection(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -648,6 +651,8 @@ async fn apply_star_projection(
 ) -> Result<(), PersistenceError> {
     match direction {
         StarDirection::Add => {
+            // An undo that decides the mode now either sees this star or comes before it.
+            lock_repository_in_tx(transaction, repository_id).await?;
             enter_account_repositories_in_tx(
                 transaction,
                 account_id,
