@@ -19,6 +19,7 @@ use crate::profiles::record_profile_in_tx;
 use crate::provider::{GithubApi, ProviderRepositoryBody, StarredItem};
 use crate::rate_limit::{AcquireError, RateLimitLedger, TokenRef};
 use crate::snapshot::{RunFailure, fail_run};
+use crate::star_authority::{lock_star_authority_in_tx, stars_written_since_start_in_tx};
 use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// Recorded when the provider ordering can no longer prove what the scan
@@ -328,7 +329,8 @@ async fn ingest_window(
 
 /// Durably records one ingested item: an append-only starred observation
 /// plus its current-state projection, both carrying the establishing
-/// provider timestamp and this run as evidence.
+/// provider timestamp and this run as evidence. A star that a confirmed
+/// write set during the run stays as that write left it.
 async fn record_ingest(
     database: &Database,
     run_id: Uuid,
@@ -342,7 +344,13 @@ async fn record_ingest(
         .begin()
         .await
         .map_err(PersistenceError::Query)?;
+    lock_star_authority_in_tx(&mut transaction, account_id).await?;
     record_profile_in_tx(&mut transaction, body).await?;
+    let written = stars_written_since_start_in_tx(&mut transaction, run_id, account_id).await?;
+    if written.contains(&repository_id) {
+        // The page can be older than the write that GitHub confirmed, so the star stays as it is.
+        return transaction.commit().await.map_err(PersistenceError::Query);
+    }
     enter_account_repositories_in_tx(&mut transaction, account_id, &[(repository_id, seen_at)])
         .await?;
     sqlx::query(

@@ -220,6 +220,8 @@ pub struct ListView {
 /// The connected GitHub account of the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountView {
+    /// The value that a star action takes as `account_ref`. `None` unless the account is connected.
+    pub account_ref: Option<String>,
     /// The login at GitHub.
     pub login: Option<String>,
     /// `connected`, `reauthorization_required` or `revoked`.
@@ -413,9 +415,12 @@ pub async fn read_account(
 }
 
 fn account_view(row: &PgRow, syncs: SyncsView) -> Result<AccountView, sqlx::Error> {
+    let account_id: Uuid = row.try_get("account_id")?;
+    let status: String = row.try_get("status")?;
     Ok(AccountView {
+        account_ref: (status == "connected").then(|| format!("github-account:{account_id}")),
         login: row.try_get("provider_login")?,
-        status: row.try_get("status")?,
+        status,
         missing_permissions: row.try_get("missing_permissions")?,
         unverified_permissions: row.try_get("unverified_permissions")?,
         syncs,
