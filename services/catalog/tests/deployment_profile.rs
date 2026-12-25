@@ -234,3 +234,21 @@ fn the_unit_runs_the_binary_as_its_own_user_with_the_shipped_configuration()
     );
     Ok(())
 }
+
+/// The unit does not start on a host without its user, so the repository declares that user.
+#[test]
+fn the_user_of_the_unit_is_declared() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let unit = std::fs::read_to_string(root.join(UNIT))?;
+    let users = std::fs::read_to_string(root.join("deploy/sysusers.d/ratatoskr-github.conf"))?;
+    let user = unit_values(&unit, "User");
+    assert_eq!(user, unit_values(&unit, "Group"));
+    let user = *user.first().ok_or("the unit names its user")?;
+    assert!(
+        users
+            .lines()
+            .any(|line| line.split_whitespace().take(2).eq(["u", user])),
+        "sysusers.d declares {user}"
+    );
+    Ok(())
+}
