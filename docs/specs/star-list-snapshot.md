@@ -5,7 +5,7 @@ How the catalog mirrors GitHub's native star lists and the repositories in them.
 ## Run
 
 - A snapshot is a row in `sync_runs` with the mode `star_lists`, start and finish time, a status and, when it completes, the number of pages, memberships, lists, additions and removals.
-- It reads the GraphQL listing page by page. It ends at the page that GitHub marks as the last one (`hasNextPage` is false), also when that page has a cursor, or at an empty page. Each page takes a unit of the shared rate budget first. When the budget refuses, the run pauses and no list changes.
+- It reads the GraphQL listing page by page. It ends at the page that GitHub marks as the last one (`hasNextPage` is false), also when that page has a cursor, or at an empty page. A page with lists that announces a next page without a cursor fails the run with `provider_unavailable`, because the next request would read the first page again. Each page takes a unit of the shared rate budget first. When the budget refuses, the run pauses and no list changes.
 - A checkpoint with the continuation token is written after each stored page. An interrupted run continues from that token and never fetches a finished page again.
 - Every listed repository gets its identity before the lists change.
 - A list with more items than one provider page is a truncated listing. The run fails and names the list, the staging rows go, and nothing from the run is applied.

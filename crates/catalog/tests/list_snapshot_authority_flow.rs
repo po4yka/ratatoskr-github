@@ -460,3 +460,64 @@ async fn list_snapshot_enumerates_all_pages_stages_memberships_and_completes_run
     database.cleanup().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_next_page_without_a_cursor_fails_the_run_and_keeps_the_lists()
+-> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let account_id = seed_account(&database.database).await?;
+    let prior = seed_list(&database.database, account_id, "gid://UserList/9", "prior").await?;
+    seed_member(&database.database, prior, 300_000_095).await?;
+    let before = projection_dump(&database.database).await?;
+    let server = MockServer::start().await;
+    let first = list_edge(
+        "gid://UserList/1",
+        "first",
+        false,
+        &[item_edge(300_000_096, "acme/first")],
+    );
+    let second = list_edge(
+        "gid://UserList/2",
+        "second",
+        false,
+        &[item_edge(300_000_097, "acme/second")],
+    );
+    mount_page(&server, false, lists_page(&[first], Some("MQ"))).await?;
+    mount_page(&server, true, lists_page(&[second], None)).await?;
+
+    let outcome = run_star_list_snapshot(
+        &database.database,
+        &ReqwestGithubApi::for_base_url(&server.uri())?,
+        &RateLimitLedger::new(),
+        &TokenRef::from_label("no-cursor"),
+        account_id,
+    )
+    .await?;
+
+    assert!(
+        matches!(outcome, StarListSnapshotOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2, "the scan does not start again");
+    let (code, reason): (String, String) = sqlx::query_as(
+        "select failure_code, failure_reason from github_catalog.sync_runs where account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(database.database.pool())
+    .await?;
+    assert_eq!(code, "provider_unavailable");
+    assert!(reason.contains("cursor"), "{reason}");
+    assert_eq!(projection_dump(&database.database).await?, before);
+    let lists: Vec<(String, String)> =
+        sqlx::query_as("select name, status from github_catalog.star_lists")
+            .fetch_all(database.database.pool())
+            .await?;
+    assert_eq!(lists, [("prior".to_owned(), "active".to_owned())]);
+    let staged: i64 = sqlx::query_scalar("select count(*) from github_catalog.list_snapshot_items")
+        .fetch_one(database.database.pool())
+        .await?;
+    assert_eq!(staged, 0, "a failed run leaves no staged row");
+    database.cleanup().await?;
+    Ok(())
+}
