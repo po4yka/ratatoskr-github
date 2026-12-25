@@ -31,6 +31,7 @@ mod provider_mutations;
 pub mod rate_limit;
 pub mod reads;
 mod reauthorization;
+mod schedules;
 mod snapshot;
 mod star_authority;
 mod star_lists;
@@ -81,6 +82,7 @@ pub use observe::{
 };
 pub use provider::{TokenPermission, TokenPermissions, allows_star_write};
 pub use reauthorization::note_refused_token;
+pub use schedules::register_sync_schedules;
 pub use snapshot::{FullSnapshotOutcome, SnapshotError, run_full_snapshot};
 pub use star_lists::{
     ListMember, StarListSnapshotOutcome, StarListSummary, StarListsError, current_list_members,

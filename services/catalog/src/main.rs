@@ -241,7 +241,8 @@ async fn register_replacement_pat(config: &Config, account_id: &str) -> Result<(
     write_account_report(account_id, &result?)
 }
 
-/// Prints whose token was stored and what it allows, without the token.
+/// Prints whose token was stored and what it allows, without the token, and says that the
+/// synchronization still depends on Platform.
 fn write_account_report(
     account_id: Uuid,
     verified: &VerifiedGithubAccount,
@@ -260,9 +261,16 @@ fn write_account_report(
             "granted": names(&verified.permissions.granted),
             "missing": names(&verified.permissions.missing),
             "unverified": names(&verified.permissions.unverified),
+            "sync_schedules": "requested",
         })
         .to_string(),
-    )
+    )?;
+    eprintln!(
+        "ratatoskr-github-catalog: Platform has not confirmed the sync schedules, and it sends no \
+         answer. It refuses them when it has no active user with the id of this account, and then \
+         nothing is synchronized. Check the view operations.schedule_status in a minute."
+    );
+    Ok(())
 }
 
 /// The provider gateway every command and the server share: the configured provider origin

@@ -629,6 +629,7 @@ create table if not exists github_catalog.outbox (
         check (subject in (
             'evt.knowledge.repository_analysis.requested.v1',
             'cmd.vault.backup_policy.apply_requested.v1',
+            'cmd.platform.schedule.registration_requested.v1',
             'evt.platform.operation.reported.v1',
             'evt.platform.notification.raised.v1'
         ))

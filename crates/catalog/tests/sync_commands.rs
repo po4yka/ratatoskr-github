@@ -559,9 +559,8 @@ async fn an_envelope_that_names_no_operation_is_invalid_and_leaves_no_row() -> T
     }
     let not_json = accept_bytes(&database, b"{").await;
     assert!(matches!(not_json, Err(SyncCommandError::Invalid(_))));
-    for table in ["outbox", "pending_sync_commands"] {
-        assert_eq!(count(&database, table).await?, 0, "{table}");
-    }
+    assert!(reports(&database).await?.is_empty(), "no operation is told");
+    assert_eq!(count(&database, "pending_sync_commands").await?, 0);
     database.cleanup().await?;
     Ok(())
 }

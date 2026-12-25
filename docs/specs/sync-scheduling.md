@@ -1,6 +1,6 @@
 # Sync commands
 
-How a command from Platform's scheduler starts a synchronization, and what the Platform operation is told. This service owns no scheduler.
+How a command from Platform's scheduler starts a synchronization, and what the Platform operation is told. This service owns no scheduler; it registers its schedules with Platform.
 
 ## Command
 
@@ -60,5 +60,30 @@ Tests: `crates/catalog/tests/sync_commands.rs`, `services/catalog/tests/sync_bus
 
 ## Schedules
 
-- This service has no code that registers a schedule. An operator inserts the rows into Platform's schedule table, created disabled and enabled explicitly.
-- The two schedules are a frequent incremental sync and a less frequent full reconciliation. The `README.md` section "Scheduled synchronization" holds the statements.
+The service registers two schedules for each Ratatoskr user who has an account. It sends `platform.schedule.registration_requested.v1` on `cmd.platform.schedule.registration_requested.v1`. Platform owns [the rules](https://github.com/po4yka/ratatoskr-platform/blob/main/docs/specs/schedule-registration.md).
+
+| Name | Cron, UTC | Payload |
+|---|---|---|
+| `incremental-sync-<user uuid>` | `*/5 * * * *` | `{"mode": "incremental"}` |
+| `full-sync-<user uuid>` | `30 4 * * *` | `{"mode": "full"}` |
+
+- The name holds the user and not the account, because one command covers every connected account of the user. Two users never share a schedule.
+- A schedule is enabled while the user has a connected account. A [refused token](account-credential-reconnect.md#a-refused-token) disables both, and a reconnect enables them.
+- The registration commits together with the change of the account: at a connect, a reconnect and a refused token.
+- The service with a bus registers the schedules of all accounts again at each start and once a day. This restores a registration that was lost, and one that Platform refused because the user did not exist yet. A repetition changes nothing at Platform.
+- A registration that still waits in the outbox is replaced by the next one of the same name, because the relay does not keep the order.
+- Account erasure sends no registration, because its message would name the erased user. A schedule that is still enabled at Platform then gives operations that fail with `github.sync.account_not_connected`.
+
+### When Platform refuses
+
+Platform refuses a registration when it has no active user with that id, and it sends no answer. `connect-pat` and `reconnect-pat` therefore never report a working synchronization:
+
+- The report on standard output has `"sync_schedules": "requested"`.
+- Standard error says that Platform has not confirmed the schedules, and names the view `operations.schedule_status` in Platform's database. A refused schedule has no row there, and Platform logs the class `schedule_owner_unknown`.
+- To correct a wrong user id, create that user in Platform. The next registration is then accepted, at the latest after a day or a restart of the service.
+
+### Why five minutes
+
+A pass costs one REST request when fewer than 100 stars are new. The GitHub lists are read 100 at a time until a page is empty, so an account without a list costs one GraphQL request, and an account with 1 to 100 lists costs two. That is 12 REST requests and at most 24 GraphQL requests an hour. GitHub allows 5000 REST requests and 5000 GraphQL points an hour for a personal access token. A pass that needs a full snapshot reads one page for each 100 stars, and an empty page at the end. The rate budget pauses a command before the limit is exhausted.
+
+Tests: `crates/catalog/tests/sync_schedules.rs`, `services/catalog/tests/authorized_bus.rs`, `services/catalog/tests/operator_commands.rs`.

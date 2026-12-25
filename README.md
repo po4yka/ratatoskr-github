@@ -160,28 +160,13 @@ This protects the catalog from false unstars caused by pagination errors, rate l
 
 Synchronization runs on a schedule owned by the platform scheduler. The scheduler publishes `cmd.github.sync.requested.v1`; the service queues the command, runs the requested scan and the star-list snapshot, and reports the progress and the end of the Platform operation. [`docs/specs/sync-scheduling.md`](docs/specs/sync-scheduling.md) has the rules.
 
-This service implements no registration API. An operator inserts disabled rows into platform's schedule table and enables them explicitly. `owner_user_id` is the Ratatoskr user who ran `connect-pat`; the scan uses the account of that user. This repository's two schedules:
+The service registers its two schedules itself, for each user who ran `connect-pat`: an incremental sync every five minutes and a full reconciliation at 04:30 UTC. No SQL is needed. Platform sends no answer to a registration, so `connect-pat` with a user id that Platform does not know stores the account, and nothing is synchronized. An operator sees the accepted schedules in Platform's database:
 
 ```sql
-insert into operations.schedules
-    (schedule_id, service_name, name, owner_user_id, command_type, operation_kind,
-     payload, cron_expression, next_due_at, enabled, created_at, updated_at)
-values
-    -- Frequent incremental sync (every 5 minutes, UTC), created disabled.
-    (gen_random_uuid(), 'ratatoskr-github', 'incremental-sync', '<user uuid>',
-     'github.sync.requested.v1', 'github.sync',
-     '{"mode": "incremental"}', '*/5 * * * *', now(), false, now(), now()),
-    -- Periodic full reconciliation (daily at 04:30 UTC), created disabled.
-    (gen_random_uuid(), 'ratatoskr-github', 'full-sync', '<user uuid>',
-     'github.sync.requested.v1', 'github.sync',
-     '{"mode": "full"}', '30 4 * * *', now(), false, now(), now());
-
--- Enable both after verification.
-update operations.schedules set enabled = true
+select name, enabled, next_due_at, last_outcome
+from operations.schedule_status
 where service_name = 'ratatoskr-github';
 ```
-
-Column names follow platform's documented schema; if platform's statement form changes, platform's documentation wins over this example.
 
 ## Native star lists
 
@@ -306,7 +291,7 @@ RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/github.nkey
 
 The service connects with the inbox prefix `_INBOX_github` and its identity may subscribe to nothing else, so it cannot read another service's JetStream deliveries. The seed is read from the absolute path at runtime and never logged. A non-loopback broker must use `tls://` and an identity. The identity's permissions are the GITHUB stanza in `deploy/nats/identity.conf`, a byte-equal copy of the stanza in the single reviewed ACL held by `ratatoskr-platform`.
 
-Edge provisions the four durables this service consumes, and the service never creates one: `ratatoskr_github_analysis_completed` (`evt.knowledge.repository_analysis.completed.v1`), `ratatoskr_github_analysis_failed` (`evt.knowledge.repository_analysis.failed.v1`) and `ratatoskr_github_policy_acknowledged` (`evt.vault.backup_policy.acknowledged.v1`) on `ratatoskr_events`, and `ratatoskr_github_sync_requests` (`cmd.github.sync.requested.v1`) on `ratatoskr_commands`, each explicit-ack with a 30 s ack wait, except the last one with 300 s. It publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1`, `evt.platform.operation.reported.v1` and `evt.platform.notification.raised.v1`. The relay, the inbox and the consumers come from [`ratatoskr-service-runtime`](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md).
+Edge provisions the four durables this service consumes, and the service never creates one: `ratatoskr_github_analysis_completed` (`evt.knowledge.repository_analysis.completed.v1`), `ratatoskr_github_analysis_failed` (`evt.knowledge.repository_analysis.failed.v1`) and `ratatoskr_github_policy_acknowledged` (`evt.vault.backup_policy.acknowledged.v1`) on `ratatoskr_events`, and `ratatoskr_github_sync_requests` (`cmd.github.sync.requested.v1`) on `ratatoskr_commands`, each explicit-ack with a 30 s ack wait, except the last one with 300 s. It publishes `evt.knowledge.repository_analysis.requested.v1`, `cmd.vault.backup_policy.apply_requested.v1`, `cmd.platform.schedule.registration_requested.v1`, `evt.platform.operation.reported.v1` and `evt.platform.notification.raised.v1`. The relay, the inbox and the consumers come from [`ratatoskr-service-runtime`](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md).
 
 The service also serves its routes while the broker is down or a durable is missing. It is then not ready, and it tries again by itself. `/ready` names what fails, for example `{"failing":["outbox: publish_failed"],"ready":false}`; [the bus spec](docs/specs/github-bus-and-capabilities.md#readiness) lists the components. An envelope larger than the broker's `max_payload` minus 1 KiB can never be published: it never counts against readiness, and `github_catalog_outbox_undeliverable` counts it until a person repairs it. A publish that times out looks like a denied one: check the NATS server log for a `Publish Violation`.
 

@@ -8,6 +8,7 @@ use std::time::Duration;
 use ratatoskr_github_catalog::{
     AnalysisDispatch, BackupPolicyError, Database, PersistenceError, WatchError,
     dispatch_due_repository_analysis, messaging, publish_due_backup_policy,
+    register_sync_schedules,
 };
 use ratatoskr_service_runtime::{
     Attempt, NatsPublisher, Readiness, Relay, RelaySettings, Supervisor, connect_when_up,
@@ -31,6 +32,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const DISPATCH_TICK: Duration = Duration::from_secs(1);
 /// Analysis requests that one tick moves at most.
 const DISPATCH_BATCH: u32 = 64;
+
+/// How often the sync schedules are registered again. Platform sends no answer, so this is what
+/// restores a registration that it lost or refused.
+const REGISTER_SCHEDULES_EVERY: Duration = Duration::from_hours(24);
 
 /// Where the broker is and how this service authenticates to it.
 #[derive(Debug, Clone)]
@@ -150,18 +155,26 @@ enum DispatchError {
     Analysis(#[from] WatchError),
     #[error("the backup policy could not be published")]
     BackupPolicy(#[from] BackupPolicyError),
+    #[error("the sync schedules could not be registered")]
+    Schedules(#[from] PersistenceError),
 }
 
-/// Moves due catalog work into the outbox: queued analysis requests and the changed backup policy.
+/// Moves due catalog work into the outbox: queued analysis requests, the changed backup policy, and
+/// at the start and once a day the registrations of the sync schedules.
 async fn dispatch(database: &Database, attempt: &Attempt) -> Result<(), DispatchError> {
     let mut ticker = tokio::time::interval(DISPATCH_TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut register_at = tokio::time::Instant::now();
     loop {
         // cancel-safe: Interval::tick and CancellationToken::cancelled retain no partial work.
         tokio::select! {
             biased;
             () = attempt.shutdown.cancelled() => return Ok(()),
             _ = ticker.tick() => {}
+        }
+        if tokio::time::Instant::now() >= register_at {
+            register_sync_schedules(database).await?;
+            register_at = tokio::time::Instant::now() + REGISTER_SCHEDULES_EVERY;
         }
         for _ in 0..DISPATCH_BATCH {
             let dispatched =

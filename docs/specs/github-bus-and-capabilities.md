@@ -23,10 +23,11 @@ Each outbox row stores the complete canonical envelope. The envelope id is the r
 |---|---|---|
 | `evt.knowledge.repository_analysis.requested.v1` | `EventEnvelope`, producer `ratatoskr-github` | the owner |
 | `cmd.vault.backup_policy.apply_requested.v1` | `CommandEnvelope` around `VaultBackupPolicyApplyRequested` | none, because the policy covers the whole catalog |
+| `cmd.platform.schedule.registration_requested.v1` | `CommandEnvelope` around `PlatformScheduleRegistrationRequested`, producer `ratatoskr-github` ([schedules](sync-scheduling.md#schedules)) | the owner |
 | `evt.platform.operation.reported.v1` | `EventEnvelope` around `OperationReported`, producer `ratatoskr-github` ([sync-scheduling](sync-scheduling.md)) | the owner |
 | `evt.platform.notification.raised.v1` | `EventEnvelope` around `NotificationRaised`, producer `ratatoskr-github` ([a refused token](account-credential-reconnect.md#a-refused-token)) | the owner |
 
-- The table `outbox` accepts these four subjects only. A message with another subject fails the transaction that queues it.
+- The table `outbox` accepts these five subjects only. A message with another subject fails the transaction that queues it.
 - The order is independent: a message that fails does not hold the later ones back.
 - `published_at` is set only after the broker acknowledges the publish.
 - An envelope that does not fit the server's `max_payload` minus 1024 bytes gets `undeliverable_at` at once. It is not retried, and it never affects readiness. The gauge `github_catalog_outbox_undeliverable` counts such rows, and a person must repair them.
@@ -42,7 +43,7 @@ With a bus URL, `/ready` answers 200 only when every component works. `failing` 
 |---|---|
 | `bus` | The first connection was made. It does not follow the connection later; the consumers do |
 | `outbox` | The relay runs, and its oldest waiting message is not stuck |
-| `dispatch` | Due analysis requests and the changed backup policy reach the outbox |
+| `dispatch` | Due analysis requests, the changed backup policy and the registrations of the sync schedules reach the outbox |
 | `watch_observer` | The observer runs. It does not exist when the observer is disabled |
 | `sync_worker` | The worker for the sync commands runs |
 | the name of each durable below | Its consumer found the durable as expected and has a connection |

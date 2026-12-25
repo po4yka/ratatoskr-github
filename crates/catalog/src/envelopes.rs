@@ -13,7 +13,9 @@ use ratatoskr_github_contracts::RepositoryAnalysisRequested;
 use ratatoskr_identifiers::{
     CommandId, EntityRef, EventId, Extensions, OperationId, SafeMessage, TenantRef, WireTimestamp,
 };
-use ratatoskr_operation_contracts::{OperationReported, OperationStage, OperationStatus};
+use ratatoskr_operation_contracts::{
+    OperationReported, OperationStage, OperationStatus, PlatformScheduleRegistrationRequested,
+};
 use ratatoskr_service_runtime::OutboxMessage;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -21,7 +23,7 @@ use uuid::Uuid;
 use crate::commands::SyncCommandError;
 use crate::messaging::enqueue;
 
-const PRODUCER: &str = "ratatoskr-github";
+pub(crate) const PRODUCER: &str = "ratatoskr-github";
 
 /// A contract value that could not be formed into an envelope.
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +106,36 @@ pub(crate) fn backup_policy_apply_envelope(
             policy,
             extensions: Extensions::default(),
         })
+        .map_err(|_| EnvelopeBuildError::Identity)?;
+    OutboxMessage::command(&envelope).map_err(EnvelopeBuildError::Encode)
+}
+
+/// Wraps the registration of one schedule of `owner` in its command envelope.
+pub(crate) fn schedule_registration_envelope(
+    command_id: Uuid,
+    owner: TenantRef,
+    registration: &PlatformScheduleRegistrationRequested,
+) -> Result<OutboxMessage, EnvelopeBuildError> {
+    let reference =
+        |value: String| EntityRef::parse(&value).map_err(|_| EnvelopeBuildError::Identity);
+    let mut envelope = CommandEnvelope {
+        command_id: CommandId(command_id),
+        command_type: PlatformScheduleRegistrationRequested::command_type(),
+        issued_at: WireTimestamp::now(),
+        producer: ProducerName::parse(PRODUCER).map_err(|_| EnvelopeBuildError::Identity)?,
+        aggregate_id: reference(format!(
+            "schedule-registration:{PRODUCER}.{}",
+            registration.name
+        ))?,
+        correlation_id: reference(format!("command:{command_id}"))?,
+        causation_id: None,
+        tenant_id: Some(owner),
+        schema_version: EnvelopeSchemaVersion::CURRENT,
+        payload: serde_json::Map::new(),
+        extensions: Extensions::default(),
+    };
+    envelope
+        .set_payload(registration)
         .map_err(|_| EnvelopeBuildError::Identity)?;
     OutboxMessage::command(&envelope).map_err(EnvelopeBuildError::Encode)
 }

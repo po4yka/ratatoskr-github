@@ -251,7 +251,13 @@ async fn connect_pat_creates_the_account_and_reports_its_permissions() -> TestRe
             "granted": ["starring:read"],
             "missing": ["lists:read", "lists:write"],
             "unverified": ["starring:write", "private_metadata:read"],
+            "sync_schedules": "requested",
         })
+    );
+    assert!(
+        stderr.contains("Platform has not confirmed")
+            && stderr.contains("operations.schedule_status"),
+        "a user id that Platform does not know must not look like a success: {stderr}"
     );
     provider.verify().await;
     database.cleanup().await?;
