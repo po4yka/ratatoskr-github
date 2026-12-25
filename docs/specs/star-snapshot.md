@@ -39,6 +39,16 @@ Tests: `crates/catalog/tests/snapshot_flow.rs`.
 
 Tests: `crates/catalog/tests/reconciliation_flow.rs`.
 
+## A confirmed write during a run
+
+- A star or an unstar that GitHub confirmed through the [write path](provider-mutations.md) after a run started outranks that run, because the run can have read its pages before the write. This holds for both scans and in both directions: the run neither brings back a star that the user removed nor removes one that the user gave.
+- For such a repository the run writes no star state, observation, repair or statistic of an addition or an unstar. Its name and its metadata are still taken in.
+- The next run started after the write, so it judges the repository as usual. An incremental scan can pass over a star that the user gave again on GitHub during the run. The next full snapshot finds it.
+- A write and the end of a run of the same account take turns: each holds the row of the account until it commits.
+- The comparison uses the time at which the catalog recorded the write and the start of the run. An answer of GitHub that is older than the write although it came later is not recognized.
+
+Tests: `crates/catalog/tests/confirmed_star_writes.rs`.
+
 ## Watermark
 
 - A completed full snapshot sets the account's watermark to the newest `starred_at` that it saw. The watermark never moves back. An empty listing sets none.

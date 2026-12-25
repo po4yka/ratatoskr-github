@@ -32,6 +32,7 @@ pub mod rate_limit;
 pub mod reads;
 mod reauthorization;
 mod snapshot;
+mod star_authority;
 mod star_lists;
 mod sync_queue;
 mod telemetry;

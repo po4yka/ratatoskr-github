@@ -14,6 +14,9 @@ use crate::identity::{AliasKind, IdentityError, apply_alias_observation, upsert_
 use crate::profiles::record_profile_in_tx;
 use crate::provider::{GithubApi, ProviderError};
 use crate::rate_limit::{AcquireError, RateLimitLedger, TokenRef};
+use crate::star_authority::{
+    lock_star_authority_in_tx, release_unstarred_repository_in_tx, stars_written_since_start_in_tx,
+};
 use crate::user_repositories::enter_account_repositories_in_tx;
 
 /// What one full-snapshot attempt established.
@@ -330,6 +333,9 @@ async fn apply_authority_and_complete(
         .await
         .map_err(crate::database::PersistenceError::Query)?;
 
+    lock_star_authority_in_tx(&mut transaction, account_id).await?;
+    let written = stars_written_since_start_in_tx(&mut transaction, run_id, account_id).await?;
+    leave_out_written_stars(&mut transaction, run_id, &written).await?;
     let additions = count_additions(&mut transaction, run_id, account_id).await?;
     record_star_observations(&mut transaction, run_id, account_id).await?;
     // Restore repairs must be captured before the promotion flips the very
@@ -337,7 +343,8 @@ async fn apply_authority_and_complete(
     record_restore_repairs(&mut transaction, run_id, account_id).await?;
     enter_seen_repositories(&mut transaction, run_id, account_id).await?;
     promote_seen_repositories(&mut transaction, run_id, account_id).await?;
-    let unstar_count = unstar_absent_repositories(&mut transaction, run_id, account_id).await?;
+    let unstar_count =
+        unstar_absent_repositories(&mut transaction, run_id, account_id, &written).await?;
     reanchor_watermark(&mut transaction, run_id, account_id).await?;
     clear_staging(&mut transaction, run_id).await?;
     let (pages_processed, items_observed) =
@@ -350,6 +357,28 @@ async fn apply_authority_and_complete(
         .map_err(crate::database::PersistenceError::Query)?;
 
     Ok((pages_processed, items_observed, additions, unstar_count))
+}
+
+/// Takes the stars that a confirmed write set during the run out of the staged listing, so that no
+/// step of the authority swap reads a page that can be older than the write.
+async fn leave_out_written_stars(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+    written: &[Uuid],
+) -> Result<(), crate::database::PersistenceError> {
+    sqlx::query(
+        "delete from github_catalog.snapshot_items si
+         using github_catalog.repositories r
+         where si.sync_run_id = $1
+           and r.provider_repository_id = si.provider_repository_id
+           and r.repository_id = any($2::uuid[])",
+    )
+    .bind(run_id)
+    .bind(written)
+    .execute(&mut **transaction)
+    .await
+    .map_err(crate::database::PersistenceError::Query)?;
+    Ok(())
 }
 
 /// Gives every listed repository its place in the user's catalog, before the promotion makes it
@@ -533,11 +562,13 @@ async fn promote_seen_repositories(
 
 /// Absence from a complete listing is removal evidence: prior stars absent
 /// from this snapshot become evidenced unstars plus append-only observation
-/// rows - never silent deletions.
+/// rows - never silent deletions. The `written` stars are not judged: see
+/// [`stars_written_since_start_in_tx`].
 async fn unstar_absent_repositories(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_id: Uuid,
     account_id: Uuid,
+    written: &[Uuid],
 ) -> Result<u32, crate::database::PersistenceError> {
     let absent_repositories: Vec<Uuid> = sqlx::query_scalar(
         "update github_catalog.current_star_state c
@@ -545,7 +576,8 @@ async fn unstar_absent_repositories(
              observed_unstarred_at = now(),
              evidence_run_id = $1,
              starred_at = null
-         where c.account_id = $2 and c.starred and not exists (
+         where c.account_id = $2 and c.starred
+           and c.repository_id <> all($3::uuid[]) and not exists (
              select 1 from github_catalog.snapshot_items si
              join github_catalog.repositories r
                  on r.provider_repository_id = si.provider_repository_id
@@ -554,6 +586,7 @@ async fn unstar_absent_repositories(
     )
     .bind(run_id)
     .bind(account_id)
+    .bind(written)
     .fetch_all(&mut **transaction)
     .await
     .map_err(crate::database::PersistenceError::Query)?
@@ -583,16 +616,8 @@ async fn unstar_absent_repositories(
         .await
         .map_err(crate::database::PersistenceError::Query)?;
         // An evidenced unstar releases auto governance back to unclassified;
-        // explicit tracked intent survives the removal.
-        sqlx::query(
-            "update github_catalog.repositories
-             set mode = null, updated_at = now()
-             where repository_id = $1 and mode = 'auto'",
-        )
-        .bind(repository_id)
-        .execute(&mut **transaction)
-        .await
-        .map_err(crate::database::PersistenceError::Query)?;
+        // explicit tracked intent and the star of another account survive it.
+        release_unstarred_repository_in_tx(transaction, *repository_id).await?;
     }
     let count = u32::try_from(absent_repositories.len()).unwrap_or(u32::MAX);
     Ok(count)

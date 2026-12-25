@@ -23,11 +23,11 @@ Tests: `crates/catalog/tests/mode_flow.rs`, `crates/catalog/tests/mutation_flow.
 ## Effects of stars
 
 - Star evidence moves only an unclassified repository to `auto`.
-- When the star of an `auto` repository goes away, the repository becomes unclassified again.
+- When the last star of an `auto` repository goes away, the repository becomes unclassified again. While another account still stars it, it stays `auto`, so the unstar of one user does not end the backup of another.
 - `tracked` survives a star and an unstar.
 - A snapshot or a scan never changes `tracked` or `ignored`. The star state of an ignored repository still follows what GitHub reports.
 
-Tests: `crates/catalog/tests/mode_flow.rs`, `crates/catalog/tests/incremental_mode_flow.rs`.
+Tests: `crates/catalog/tests/mode_flow.rs`, `crates/catalog/tests/incremental_mode_flow.rs`, `crates/catalog/tests/confirmed_star_writes.rs`.
 
 ## Audit
 
