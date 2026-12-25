@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod action_support;
 mod bus_support;
+mod reserved_port;
 use bus_support::{
     ACKNOWLEDGED_DURABLE, ACKNOWLEDGED_SUBJECT, APPLY_SUBJECT, BROKER, COMMANDS_STREAM,
     COMPLETED_DURABLE, COMPLETED_SUBJECT, EVENTS_STREAM, FAILED_DURABLE, FAILED_SUBJECT,

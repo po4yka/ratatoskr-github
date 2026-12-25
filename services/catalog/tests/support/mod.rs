@@ -1,7 +1,9 @@
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+
+use crate::reserved_port::reserve_address;
+use crate::service_process::{ServiceProcess, service_command};
 
 pub(crate) const KEY_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -10,37 +12,23 @@ pub(crate) struct HttpResponse {
     pub(crate) body: String,
 }
 
-pub(crate) fn configured_command(
-    admin_address: SocketAddr,
-    api_address: SocketAddr,
+/// Starts the service with a credential key and waits until it is ready.
+pub(crate) fn start_service(
     database_url: &str,
     provider_base_url: &str,
-) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-github-catalog"));
+) -> Result<ServiceProcess, Box<dyn std::error::Error>> {
+    let (admin, api) = (reserve_address()?, reserve_address()?);
+    let mut command = service_command(&admin, &api, database_url);
     command
-        .env(
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            admin_address.to_string(),
-        )
-        .env("RATATOSKR__API__LISTEN_ADDRESS", api_address.to_string())
-        .env("RATATOSKR__STORAGE__DATABASE_URL", database_url)
         .env("RATATOSKR__PROVIDER__BASE_URL", provider_base_url)
         .env("RATATOSKR__CREDENTIALS__ENCRYPTION_KEY_HEX", KEY_HEX)
         .env("RATATOSKR__CREDENTIALS__KEY_VERSION", "test-key");
-    command
-}
-
-pub(crate) fn wait_ready(
-    child: &mut Child,
-    address: SocketAddr,
-) -> Result<(), Box<dyn std::error::Error>> {
+    let mut service = ServiceProcess::start(command, admin, api)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Err(format!("process exited before readiness: {status}").into());
-        }
-        if http_status(address, "/ready").is_ok_and(|status| status == 200) {
-            return Ok(());
+        service.check_running()?;
+        if http_status(service.admin, "/ready").is_ok_and(|status| status == 200) {
+            return Ok(service);
         }
         if Instant::now() >= deadline {
             return Err("readiness did not arrive".into());
@@ -114,25 +102,8 @@ fn http_status(address: SocketAddr, route: &str) -> Result<u16, Box<dyn std::err
     Ok(response.status)
 }
 
-pub(crate) fn stop_process(child: &mut Child) -> Result<(), Box<dyn std::error::Error>> {
-    if child.try_wait()?.is_some() {
-        return Ok(());
-    }
-    let signal = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()?;
-    if !signal.success() {
-        return Err("could not signal process".into());
-    }
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill()?;
-            return Err("process did not stop within the shutdown bound".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
+pub(crate) fn stop_service(service: &mut ServiceProcess) -> Result<(), Box<dyn std::error::Error>> {
+    service.stop(Duration::from_secs(2))
 }
 
 #[expect(

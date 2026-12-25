@@ -312,11 +312,6 @@ pub struct Proxy {
     pub sever: watch::Sender<bool>,
 }
 
-/// An address on which nothing listens yet, for [`proxy_at`].
-pub fn free_address() -> Result<SocketAddr, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?)
-}
-
 /// Forwards `address` to `target` until the proxy is severed. The address can be used again then.
 pub async fn proxy_at(
     address: SocketAddr,

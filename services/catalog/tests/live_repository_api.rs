@@ -1,19 +1,15 @@
 //! Live repository API gate against disposable `PostgreSQL` and fake GitHub.
 
-use std::net::TcpListener;
-use std::process::Stdio;
-
 use secrecy::SecretString;
 use uuid::Uuid;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod reserved_port;
+mod service_process;
 mod support;
 
-use support::{
-    KEY_HEX, configured_command, http_get_json, http_json, stop_process, test_database_url,
-    wait_ready,
-};
+use support::{KEY_HEX, http_get_json, http_json, start_service, stop_service, test_database_url};
 
 const USER_ID: &str = "018f0000-0000-7000-8000-000000000711";
 const ACCOUNT_ID: &str = "018f0000-0000-7000-8000-000000000712";
@@ -108,17 +104,8 @@ async fn real_service_serves_preview_and_partial_action_against_fake_provider()
         .mount(&provider)
         .await;
 
-    let reserved_admin = TcpListener::bind("127.0.0.1:0")?;
-    let admin_address = reserved_admin.local_addr()?;
-    let reserved_api = TcpListener::bind("127.0.0.1:0")?;
-    let api_address = reserved_api.local_addr()?;
-    drop(reserved_admin);
-    drop(reserved_api);
-    let mut child = configured_command(admin_address, api_address, &database_url, &provider.uri())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_ready(&mut child, admin_address)?;
+    let mut service = start_service(&database_url, &provider.uri())?;
+    let api_address = service.api;
     let capabilities = http_get_json(api_address, "/v1/capabilities", USER_ID)?;
     let preview = http_json(
         api_address,
@@ -145,7 +132,7 @@ async fn real_service_serves_preview_and_partial_action_against_fake_provider()
             "idempotency_key": "live-star.018f0000-0000-7000-8000-000000000714"
         }),
     );
-    stop_process(&mut child)?;
+    stop_service(&mut service)?;
     let action = action?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;

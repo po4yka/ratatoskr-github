@@ -21,6 +21,7 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod bus_support;
+mod reserved_port;
 use bus_support::{
     BROKER, COMMANDS_STREAM, EVENTS_STREAM, GITHUB_DURABLES, REPORTED_SUBJECT, Running,
     SYNC_DURABLE, SYNC_SUBJECT, TestResult, broker_url, eventually, provision, publish_acked,

@@ -1,6 +1,8 @@
 //! What a repeat with the same idempotency key gets when the first request did not end normally.
 
 mod action_support;
+mod reserved_port;
+mod service_process;
 #[expect(
     dead_code,
     reason = "the shared process helpers serve more tests than this one"
@@ -8,8 +10,7 @@ mod action_support;
 mod support;
 
 use std::io::Write as _;
-use std::net::{TcpListener, TcpStream};
-use std::process::Stdio;
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use action_support::{
@@ -249,23 +250,13 @@ async fn a_shutdown_waits_for_an_action_whose_caller_left() -> TestResult {
     let database_name: String = sqlx::query_scalar("select current_database()")
         .fetch_one(harness.database.database.pool())
         .await?;
-    let admin = TcpListener::bind("127.0.0.1:0")?;
-    let api = TcpListener::bind("127.0.0.1:0")?;
-    let (admin_address, api_address) = (admin.local_addr()?, api.local_addr()?);
-    drop((admin, api));
-    let mut child = support::configured_command(
-        admin_address,
-        api_address,
+    let mut service = support::start_service(
         &support::test_database_url(&database_name)?,
         &harness.provider.uri(),
-    )
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()?;
-    support::wait_ready(&mut child, admin_address)?;
+    )?;
 
     let body = action_request("track", KEY).to_string();
-    let mut caller = TcpStream::connect(api_address)?;
+    let mut caller = TcpStream::connect(service.api)?;
     caller.write_all(
         format!(
             "POST /v1/gh/repositories/actions HTTP/1.1\r\nHost: localhost\r\n\
@@ -280,10 +271,9 @@ async fn a_shutdown_waits_for_an_action_whose_caller_left() -> TestResult {
     drop(caller);
     // The server sees the closed connection before the signal.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    support::stop_process(&mut child)?;
+    support::stop_service(&mut service)?;
     asked?;
 
-    assert!(child.wait()?.success(), "the process stopped with an error");
     let (status, result): (String, Option<Value>) =
         sqlx::query_as("select status, result from github_catalog.repository_action_attempts")
             .fetch_one(harness.database.database.pool())
