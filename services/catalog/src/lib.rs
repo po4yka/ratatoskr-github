@@ -20,6 +20,7 @@ mod action_runs;
 pub mod bus;
 mod caller;
 mod consumers;
+mod library;
 pub mod observer;
 mod preview_answer;
 mod readme_blobs;

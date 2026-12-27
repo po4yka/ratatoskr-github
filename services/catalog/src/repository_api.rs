@@ -35,6 +35,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::action_runs::action;
+use crate::library;
 use crate::preview_answer::PreviewAnswer;
 use crate::readme_blobs;
 use crate::reads;
@@ -101,6 +102,7 @@ pub fn domain_router(state: RepositoryApiState) -> Router {
         .route("/v1/gh/repositories/preview", post(preview))
         .route("/v1/gh/repositories/actions", post(action))
         .with_state(state.clone())
+        .merge(library::router(state.database.clone()))
         .merge(reads::router(state.database));
     let router = match readme_blobs {
         Some(readme_blobs) => router.merge(readme_blobs),
@@ -589,6 +591,8 @@ pub(crate) enum ApiFault {
     Persistence,
     IdempotencyConflict,
     ActionInProgress,
+    SourceNotFound,
+    InvalidRestatement,
 }
 
 impl ApiFault {
@@ -602,8 +606,10 @@ impl ApiFault {
     const fn status(self) -> StatusCode {
         match self {
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
-            Self::InvalidRequest => StatusCode::BAD_REQUEST,
-            Self::NotFound | Self::AccountNotFound | Self::ListNotFound => StatusCode::NOT_FOUND,
+            Self::InvalidRequest | Self::InvalidRestatement => StatusCode::BAD_REQUEST,
+            Self::NotFound | Self::AccountNotFound | Self::ListNotFound | Self::SourceNotFound => {
+                StatusCode::NOT_FOUND
+            }
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::ProviderUnavailable | Self::Persistence | Self::ActionInProgress => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -658,6 +664,16 @@ impl ApiFault {
                 "github.action.in_progress",
                 "The repository action is still running.",
                 true,
+            ),
+            Self::SourceNotFound => (
+                "github.library.source_not_found",
+                "The source is unavailable.",
+                false,
+            ),
+            Self::InvalidRestatement => (
+                "github.library.invalid_request",
+                "The restatement request is invalid.",
+                false,
             ),
             Self::IdempotencyConflict => (
                 "github.action.idempotency_conflict",

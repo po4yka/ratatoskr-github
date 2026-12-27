@@ -132,8 +132,20 @@ async fn real_service_serves_preview_and_partial_action_against_fake_provider()
             "idempotency_key": "live-star.018f0000-0000-7000-8000-000000000714"
         }),
     );
+    // The process knows the address of its peer, so a caller on this host reaches the internal route.
+    let restatement = http_json(
+        api_address,
+        "/internal/library/restatements",
+        USER_ID,
+        &serde_json::json!({
+            "owner": USER_ID,
+            "family": "repository",
+            "source_id": Uuid::now_v7()
+        }),
+    );
     stop_service(&mut service)?;
     let action = action?;
+    let restatement = restatement?;
     let provider_requests = provider.received_requests().await.unwrap_or_default();
     database.cleanup().await?;
 
@@ -166,6 +178,9 @@ async fn real_service_serves_preview_and_partial_action_against_fake_provider()
         action["desired_backup"]["reason"],
         "policy_publication_failed"
     );
+    assert_eq!(restatement.status, 404);
+    let restatement: serde_json::Value = serde_json::from_str(&restatement.body)?;
+    assert_eq!(restatement["code"], "github.library.source_not_found");
     // preview GET, metadata GET, README GET and the two star mutation calls.
     assert_eq!(provider_requests.len(), 5);
     assert!(

@@ -28,6 +28,26 @@ Tests: `services/catalog/tests/track_origination.rs`, `crates/catalog/tests/watc
 
 Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watches.rs`.
 
+## Restatement
+
+Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Edge first calls `POST /internal/library/returns` of Knowledge and then the route below, because the watch does not state an unchanged revision twice.
+
+- `POST /internal/library/restatements` on the domain listener takes `{"owner": "<uuid>", "family": "repository", "source_id": "<repository id>"}`. The id is the one of the Catalog, not the numeric id of GitHub. Another member, another family or a malformed id gets 400 `github.library.invalid_request`.
+- It answers only a loopback peer. Any other peer, and a peer that is not known, gets the answer of an unknown route: 404 with an empty body. Edge does not proxy the route.
+- It clears the checkpoint of the watch of this owner and evaluates that watch in the same transaction. The watches of other users stay as they are.
+
+| Answer | When |
+|---|---|
+| 200 `{"state": "stated"}` | One new request with the present revision is queued. It has a new id and a new event id, and it goes out by the usual dispatch, 1 s apart from the others |
+| 200 `{"state": "unavailable"}` | The user has no enabled watch, or the repository has no metadata that a request can carry. The checkpoint is cleared all the same, so the next `track` or the first observation states the repository |
+| 404 `github.library.source_not_found` | The repository is unknown, was never in the catalog of this user, or went with the erased account. The answers are equal |
+| 503 `github.catalog.unavailable` | The database failed and nothing changed |
+
+- Each call queues a request, also the second one for the same revision. No metadata revision is written and GitHub is not called.
+- A star or a star list without a watch states nothing, as in every other case.
+
+Tests: `services/catalog/tests/library_restatements.rs`.
+
 ## Observer
 
 - A periodic observer refreshes the watched repositories without a user token. It runs only when the bus is configured, and its first pass starts within 5 s.
