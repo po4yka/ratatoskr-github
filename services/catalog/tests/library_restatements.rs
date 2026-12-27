@@ -86,7 +86,8 @@ async fn act(harness: &Harness, user: &str, request: &Value) -> TestResult {
 
 /// Dispatches every queued request, and returns every fact of the outbox, oldest first.
 async fn facts(harness: &Harness) -> Result<Vec<EventEnvelope>, Box<dyn std::error::Error>> {
-    let later = OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    // In 2100 every request is due, whatever clock the service gave it.
+    let later = OffsetDateTime::from_unix_timestamp(4_102_444_800)?;
     while dispatch_due_repository_analysis(&harness.database.database, later).await?
         != AnalysisDispatch::NotDue
     {}
@@ -218,7 +219,7 @@ async fn a_repository_without_a_watch_or_without_metadata_is_unavailable() -> Te
         database,
         &owner,
         repository.repository_id,
-        OffsetDateTime::now_utc(),
+        OffsetDateTime::UNIX_EPOCH,
     )
     .await?;
     let unavailable = (200, json!({ "state": "unavailable" }));
