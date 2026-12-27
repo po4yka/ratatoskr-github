@@ -138,6 +138,14 @@ async fn an_unchanged_repository_is_stated_again_each_time() -> TestResult {
         assert!(last.event_id.0 > before, "the event id is made now");
         let request: RepositoryAnalysisRequested = last.payload_as()?;
         assert!(request.request_id.to_string() > before.to_string());
+        let mut keys = Vec::new();
+        for fact in &stated {
+            let request: RepositoryAnalysisRequested = fact.payload_as()?;
+            keys.push(serde_json::to_string(&request.idempotency_key)?);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), expected, "Knowledge refuses a key it has seen");
     }
     assert_eq!(harness.count("repository_metadata_revisions").await?, 1);
     assert_eq!(

@@ -1,7 +1,8 @@
 //! `POST /internal/library/restatements`: states one repository to Knowledge again, after its user
 //! brought the deleted item back to the library.
 //!
-//! The caller is Knowledge, on the same host. Edge proxies only the `/v1/` prefixes, so no user
+//! The caller is Edge, on the same host, after it told Knowledge that the item returns. Knowledge
+//! only consumes the fact. Edge proxies only the `/v1/` prefixes, so no user
 //! reaches the route, and the body names the user. A peer that is not loopback, and a request whose
 //! peer is not known, get the answer of an unknown route, so a listener that is bound wider by
 //! mistake does not disclose it.

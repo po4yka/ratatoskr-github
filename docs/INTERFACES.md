@@ -81,10 +81,11 @@ README bytes with `X-Content-SHA256` for the holder of
 `RATATOSKR__INTERNAL__READER_SERVICE_SECRET` as a bearer token, 401 otherwise, and 404 for an
 unknown digest. The route is absent while the secret is unset and is not in Edge's prefix table.
 
-## Restatement for Knowledge
+## Restatement
 
 `POST /internal/library/restatements` on the loopback domain listener states one repository of one user again, for an
-item that the user brought back to the library. It answers only a loopback peer and is not in Edge's prefix table.
+item that the user brought back to the library. Edge calls it on the same host, after `POST /internal/library/returns` of
+Knowledge, and Knowledge only consumes the fact. It answers only a loopback peer and is not in Edge's prefix table.
 [specs/repository-watches.md](specs/repository-watches.md#restatement) has the body and the answers.
 
 ## Provider boundary

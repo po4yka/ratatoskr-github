@@ -30,7 +30,7 @@ Tests: `crates/catalog/tests/watch_analysis_flow.rs`, `crates/catalog/tests/watc
 
 ## Restatement
 
-Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Knowledge asks for the present revision again, because the watch does not state an unchanged revision twice.
+Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Edge first calls `POST /internal/library/returns` of Knowledge and then the route below, because the watch does not state an unchanged revision twice.
 
 - `POST /internal/library/restatements` on the domain listener takes `{"owner": "<uuid>", "family": "repository", "source_id": "<repository id>"}`. The id is the one of the Catalog, not the numeric id of GitHub. Another member, another family or a malformed id gets 400 `github.library.invalid_request`.
 - It answers only a loopback peer. Any other peer, and a peer that is not known, gets the answer of an unknown route: 404 with an empty body. Edge does not proxy the route.
