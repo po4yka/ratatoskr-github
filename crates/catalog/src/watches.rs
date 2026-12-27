@@ -10,7 +10,7 @@ use ratatoskr_identifiers::{
     RepositoryId, TenantRef,
 };
 use sha2::{Digest as _, Sha256};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -246,28 +246,42 @@ pub async fn set_repository_analysis_watch_enabled(
 ///
 /// Returns [`WatchError`] when the stored revision cannot form the shared contract or persistence
 /// fails.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one transaction must lock watches, allocate paced due times, enqueue requests, and advance their checkpoints together"
-)]
 pub async fn evaluate_metadata_watches(
     database: &Database,
     repository_id: Uuid,
     now: OffsetDateTime,
 ) -> Result<WatchEvaluation, WatchError> {
-    let repository = RepositoryId::parse(&repository_id.to_string())
-        .map_err(|_| WatchError::InvalidStoredIdentity)?;
     let mut tx = database
         .pool()
         .begin()
         .await
         .map_err(PersistenceError::Query)?;
+    let evaluation = evaluate_metadata_watches_in_tx(&mut tx, repository_id, None, now).await?;
+    tx.commit().await.map_err(PersistenceError::Query)?;
+    Ok(evaluation)
+}
+
+/// Evaluates the watches of a repository, or only the one of `only_owner`, in the transaction of
+/// the caller. [`WatchError::MissingMetadata`] and [`WatchError::InvalidMetadata`] come before the
+/// first write.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transaction must lock watches, allocate paced due times, enqueue requests, and advance their checkpoints together"
+)]
+pub(crate) async fn evaluate_metadata_watches_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    repository_id: Uuid,
+    only_owner: Option<&str>,
+    now: OffsetDateTime,
+) -> Result<WatchEvaluation, WatchError> {
+    let repository = RepositoryId::parse(&repository_id.to_string())
+        .map_err(|_| WatchError::InvalidStoredIdentity)?;
     let (metadata_hash, stored_readme): (String, serde_json::Value) = sqlx::query_as(
         "select content_hash, readme_revision from github_catalog.repository_metadata
          where repository_id = $1",
     )
     .bind(repository_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?
     .ok_or(WatchError::MissingMetadata)?;
@@ -278,7 +292,7 @@ pub async fn evaluate_metadata_watches(
     )
     .bind(repository_id)
     .bind(&metadata_hash)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?
     .ok_or(WatchError::MissingMetadata)?;
@@ -296,15 +310,16 @@ pub async fn evaluate_metadata_watches(
         "select watch_id, owner_ref from github_catalog.repository_watches
          where repository_id = $1 and enabled
            and last_evaluated_content_hash is distinct from $2
+           and ($3::text is null or owner_ref = $3)
          order by watch_id for update",
     )
     .bind(repository_id)
     .bind(&metadata_hash)
-    .fetch_all(&mut *tx)
+    .bind(only_owner)
+    .fetch_all(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?;
     if watches.is_empty() {
-        tx.commit().await.map_err(PersistenceError::Query)?;
         return Ok(WatchEvaluation::Unchanged);
     }
     sqlx::query(
@@ -312,14 +327,14 @@ pub async fn evaluate_metadata_watches(
          values ('repository_analysis', $1) on conflict do nothing",
     )
     .bind(now)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?;
     let mut next_not_before: OffsetDateTime = sqlx::query_scalar(
         "select next_not_before from github_catalog.repository_analysis_dispatch_cursor
          where scope = 'repository_analysis' for update",
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?;
     let mut queued = 0_u64;
@@ -361,7 +376,7 @@ pub async fn evaluate_metadata_watches(
         .bind(request.source_revision.attributes_digest.hex.as_str())
         .bind(request.idempotency_key.hex.as_str())
         .bind(due)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(PersistenceError::Query)?;
         sqlx::query(
@@ -370,7 +385,7 @@ pub async fn evaluate_metadata_watches(
         )
         .bind(watch_id)
         .bind(&metadata_hash)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(PersistenceError::Query)?;
         queued = queued.saturating_add(1);
@@ -381,10 +396,9 @@ pub async fn evaluate_metadata_watches(
          set next_not_before = $1 where scope = 'repository_analysis'",
     )
     .bind(next_not_before)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(PersistenceError::Query)?;
-    tx.commit().await.map_err(PersistenceError::Query)?;
     Ok(WatchEvaluation::Queued { requests: queued })
 }
 

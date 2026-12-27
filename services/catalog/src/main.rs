@@ -191,15 +191,18 @@ fn bus_settings(config: &Config) -> Option<BusSettings> {
     })
 }
 
-/// Serves `router` until `stop`, and then until the requests in flight have ended.
+/// Serves `router`, which can read the address of its peer, until `stop`, and then until the requests in flight have ended.
 async fn serve_listener(
     listener: tokio::net::TcpListener,
     router: axum::Router,
     stop: &CancellationToken,
 ) -> Result<(), std::io::Error> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(stop.clone().cancelled_owned())
-        .await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop.clone().cancelled_owned())
+    .await
 }
 
 /// Creates the account of a Ratatoskr user from a PAT on standard input.
